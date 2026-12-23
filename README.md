@@ -36,7 +36,7 @@ Instalá la herramienta de desarrollo desde la raíz del repositorio. El paquete
 ```bash
 cargo install --path tools/uidectl --bin nui --locked
 cd ..
-nui new mi-app --engine "$PWD/nui_rust/engine" --ui "$PWD/nui_rust/ui"
+nui new mi-app
 cd mi-app
 nui doctor
 cargo run
