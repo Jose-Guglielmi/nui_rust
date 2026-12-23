@@ -285,6 +285,17 @@ impl Snapshot {
         })
     }
 
+    /// `srcDir` de `engine/android/java` que ya no existe en el disco.
+    ///
+    /// Gradle ignora en silencio un directorio de fuentes inexistente: el APK
+    /// se genera sin las clases Java del motor y la app se cierra al abrir.
+    pub fn missing_engine_java(&self) -> Option<String> {
+        let android = self.root.join("android");
+        main_java_src_dirs(self.gradle_text.as_deref()?)
+            .into_iter()
+            .find(|raw| Path::new(raw).ends_with(ENGINE_JAVA_SUBDIR) && !android.join(raw).is_dir())
+    }
+
     /// Ruta (relativa desde `android/` o absoluta) para el source set.
     ///
     /// Prefiere una ruta relativa portable; si no puede relativizar (p. ej.
@@ -292,7 +303,7 @@ impl Snapshot {
     pub fn engine_java_source_path(&self) -> Result<String, String> {
         let engine_java = self.engine_java_dir()?;
         let android = self.root.join("android");
-        let path = relative_path(&engine_java, &android).unwrap_or(engine_java);
+        let path = portable_path(&engine_java, &android);
         path.to_str().map(str::to_string).ok_or_else(|| {
             format!(
                 "la ruta de engine/android/java '{}' no es UTF-8; Gradle no \
@@ -325,6 +336,25 @@ pub fn relative_path(target: &Path, base: &Path) -> Option<PathBuf> {
         out.push(component.as_os_str());
     }
     Some(out)
+}
+
+/// Ruta a `target` para escribir en un archivo de `base` que se comparte.
+///
+/// Relativa si ambos viven bajo una carpeta común propia (`~/proyectos`), así
+/// el conjunto se puede mover o clonar entero. Si solo comparten la raíz o la
+/// carpeta de usuarios, una relativa atravesaría todo el disco sin ganar
+/// portabilidad y se rompería al mover la app sola: queda la absoluta.
+pub fn portable_path(target: &Path, base: &Path) -> PathBuf {
+    let shared = target
+        .components()
+        .zip(base.components())
+        .take_while(|(a, b)| a == b)
+        .filter(|(component, _)| matches!(component, Component::Normal(_)))
+        .count();
+    if shared < 2 {
+        return target.to_path_buf();
+    }
+    relative_path(target, base).unwrap_or_else(|| target.to_path_buf())
 }
 
 // ---------------------------------------------------------------------------
@@ -1283,7 +1313,7 @@ fn main_source_set_ranges(code: &str, text: &str) -> Vec<(usize, usize)> {
 }
 
 /// `java.srcDir(...)` declarados dentro de un source set `main`.
-fn main_java_src_dirs(text: &str) -> Vec<String> {
+pub(crate) fn main_java_src_dirs(text: &str) -> Vec<String> {
     let code = project::gradle_code_mask(text);
     let strings = project::gradle_comment_mask(text);
     let mut out = Vec::new();
@@ -2111,6 +2141,36 @@ resolver = "3"
                 "{xml:?} → {:?}",
                 engine_activity_launch_mode(xml)
             );
+        }
+    }
+
+    #[test]
+    fn portable_path_es_relativa_si_hay_una_carpeta_en_comun() {
+        let cases = [
+            ("/w/nui/engine", "/w/nui/tienda", "../engine"),
+            ("/w/nui/engine", "/w/nui/apps/a/tienda", "../../../engine"),
+            (
+                "/w/mi motor ñ/x/engine",
+                "/w/mi motor ñ/tienda",
+                "../x/engine",
+            ),
+            ("/w/nui/engine", "/w/nui/engine/app", ".."),
+        ];
+        for (target, base, expected) in cases {
+            let found = portable_path(Path::new(target), Path::new(base));
+            assert_eq!(found, Path::new(expected), "{base} → {target}");
+        }
+    }
+
+    #[test]
+    fn portable_path_es_absoluta_si_no_viajan_juntas() {
+        for (target, base) in [
+            ("/opt/nui/engine", "/w/tienda"),
+            ("/Users/ana/nui/engine", "/Users/luis/tienda"),
+            ("/w/engine", "/w/tienda"),
+        ] {
+            let found = portable_path(Path::new(target), Path::new(base));
+            assert_eq!(found, Path::new(target), "{base}");
         }
     }
 }

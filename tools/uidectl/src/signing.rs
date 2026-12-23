@@ -166,6 +166,79 @@ pub fn ensure_release_keystore() -> Result<SigningPaths, String> {
     )
 }
 
+/// ¿Compilar este proyecto en release crearía la clave local de `~/.nui`?
+///
+/// Solo si no hay una clave propia configurada y la local todavía no existe.
+pub(crate) fn would_create_default_key(manifest: &Path) -> Result<bool, String> {
+    let text = fs::read_to_string(manifest)
+        .map_err(|e| format!("no se pudo leer '{}': {e}", manifest.display()))?;
+    let metadata = parse_project_signing_metadata(&text)?;
+    let custom = metadata.keystore.is_some()
+        || metadata.key_alias.is_some()
+        || SigningEnvironment::from_process()?.has_any_value();
+    let exists = crate::env::home().is_some_and(|home| {
+        home.join(".nui/release.jks").is_file() && home.join(".nui/release.properties").is_file()
+    });
+    Ok(!custom && !exists)
+}
+
+/// ¿El APK o AAB tiene una firma? Lee el directorio central del ZIP.
+///
+/// Acepta la firma v2/v3 del APK (bloque «APK Sig Block 42» antes del
+/// directorio central) y la de tipo JAR (`META-INF/*.RSA|DSA|EC`), que es la
+/// que usan los AAB. No valida el certificado.
+pub(crate) fn package_is_signed(path: &Path) -> Result<bool, String> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+
+    const INVALID: &str = "no es un paquete ZIP válido";
+    const MAGIC: &[u8; 16] = b"APK Sig Block 42";
+    let read_at = |file: &mut fs::File, offset: u64, length: usize| -> Result<Vec<u8>, String> {
+        let mut bytes = vec![0; length];
+        file.seek(SeekFrom::Start(offset))
+            .and_then(|_| file.read_exact(&mut bytes))
+            .map_err(|e| format!("{INVALID}: {e}"))?;
+        Ok(bytes)
+    };
+    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    // Fin del directorio central: 22 bytes más un comentario de hasta 64 KiB.
+    let tail_length = size.min(22 + 65_535);
+    let tail = read_at(&mut file, size - tail_length, tail_length as usize)?;
+    let end = tail
+        .windows(4)
+        .rposition(|window| window == b"PK\x05\x06")
+        .filter(|end| end + 22 <= tail.len())
+        .ok_or(INVALID)?;
+    let word = |at: usize| u32::from_le_bytes([tail[at], tail[at + 1], tail[at + 2], tail[at + 3]]);
+    let (length, offset) = (u64::from(word(end + 12)), u64::from(word(end + 16)));
+    if offset + length > size {
+        return Err(INVALID.to_string());
+    }
+    if offset >= 16 && read_at(&mut file, offset - 16, 16)? == MAGIC {
+        return Ok(true);
+    }
+    let directory = read_at(&mut file, offset, length as usize)?;
+    let mut at = 0;
+    while let Some(header) = directory.get(at..at + 46) {
+        if !header.starts_with(b"PK\x01\x02") {
+            break;
+        }
+        let half = |at: usize| usize::from(u16::from_le_bytes([header[at], header[at + 1]]));
+        let (name, extra, comment) = (half(28), half(30), half(32));
+        let bytes = directory.get(at + 46..at + 46 + name).ok_or(INVALID)?;
+        let entry = String::from_utf8_lossy(bytes).to_uppercase();
+        if entry.starts_with("META-INF/")
+            && [".RSA", ".DSA", ".EC"]
+                .iter()
+                .any(|end| entry.ends_with(end))
+        {
+            return Ok(true);
+        }
+        at += 46 + name + extra + comment;
+    }
+    Ok(false)
+}
+
 /// Resuelve y prepara la firma para un proyecto. Sin configuración custom
 /// conserva el keystore estable de `~/.nui`; con keystore propio, las
 /// contraseñas solo se leen del entorno y se materializan temporalmente para
@@ -1071,5 +1144,59 @@ mod tests {
         let path = temporary.path().to_path_buf();
         drop(temporary);
         assert!(!path.exists(), "el temporal debe borrarse tras el build");
+    }
+
+    /// ZIP mínimo: directorio central con esos nombres y un bloque previo.
+    fn zip(names: &[&str], before_directory: &[u8]) -> Vec<u8> {
+        let mut bytes = before_directory.to_vec();
+        let offset = bytes.len() as u32;
+        for name in names {
+            let mut header = [0u8; 46];
+            header[..4].copy_from_slice(b"PK\x01\x02");
+            header[28..30].copy_from_slice(&(name.len() as u16).to_le_bytes());
+            bytes.extend(header);
+            bytes.extend(name.as_bytes());
+        }
+        let length = bytes.len() as u32 - offset;
+        let mut end = [0u8; 22];
+        end[..4].copy_from_slice(b"PK\x05\x06");
+        end[12..16].copy_from_slice(&length.to_le_bytes());
+        end[16..20].copy_from_slice(&offset.to_le_bytes());
+        bytes.extend(end);
+        bytes
+    }
+
+    fn signed(label: &str, bytes: &[u8]) -> Result<bool, String> {
+        let path = std::env::temp_dir().join(format!("uidectl-zip-{label}-{}", std::process::id()));
+        fs::write(&path, bytes).expect("escribir ZIP");
+        let result = package_is_signed(&path);
+        let _ = fs::remove_file(&path);
+        result
+    }
+
+    #[test]
+    fn detecta_la_firma_de_apk_y_aab() {
+        let mut block = vec![0u8; 40];
+        block.extend(b"APK Sig Block 42");
+        assert_eq!(signed("v2", &zip(&["classes.dex"], &block)), Ok(true));
+        let jar = zip(&["base/dex/classes.dex", "META-INF/NUI.RSA"], b"datos");
+        assert_eq!(signed("jar", &jar), Ok(true));
+        assert_eq!(signed("ec", &zip(&["META-INF/a.ec"], b"")), Ok(true));
+    }
+
+    #[test]
+    fn un_paquete_sin_firma_se_reconoce() {
+        let names = ["classes.dex", "META-INF/MANIFEST.MF", "assets/x.rsa"];
+        assert_eq!(signed("sin", &zip(&names, &[0; 64])), Ok(false));
+    }
+
+    #[test]
+    fn un_archivo_danado_no_se_da_por_firmado() {
+        assert!(signed("vacio", b"").is_err());
+        assert!(signed("texto", b"no es un zip, solo texto suelto").is_err());
+        let mut broken = zip(&["a"], b"");
+        let end = broken.len() - 6;
+        broken[end..end + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(signed("desplazado", &broken).is_err());
     }
 }

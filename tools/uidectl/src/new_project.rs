@@ -14,8 +14,11 @@
 //!   sobrescribe contenido ni se sigue un symlink final.
 //! - `name`, `app-id`, `lib_name` y los valores interpolados se validan antes
 //!   de formatear plantillas (TOML/XML/Gradle/Rust se escapan igualmente).
-//! - Las dependencias `engine`/`ui` son rutas absolutas canonicalizadas; se
-//!   valida el `[package] name` con lectura mínima, SIN ejecutar Cargo.
+//! - `engine`/`ui` se resuelven y validan (`[package] name`) con lectura
+//!   mínima, SIN ejecutar Cargo. Se escriben relativas si comparten carpeta con
+//!   el proyecto y absolutas si no ([`scaffold::portable_path`]).
+//! - [`init`] usa la carpeta actual: conserva `README.md` y `.gitignore`
+//!   propios y, ante cualquier otro choque, no escribe nada.
 //! - No se escribe nada hasta tener todas las validaciones y plantillas
 //!   listas. Ante un fallo de escritura se intenta limpiar solo lo propio
 //!   verificando identidad de filesystem; si hay duda, se deja parcial y se
@@ -44,6 +47,7 @@ const MAIN_RS_TMPL: &str = include_str!("../templates/src/main.rs.tmpl");
 const LIB_RS_TMPL: &str = include_str!("../templates/src/lib.rs.tmpl");
 const UI_RS_TMPL: &str = include_str!("../templates/src/ui.rs.tmpl");
 const README_TMPL: &str = include_str!("../templates/README.md.tmpl");
+const GITIGNORE_TMPL: &str = include_str!("../templates/gitignore.tmpl");
 const SETTINGS_GRADLE_TMPL: &str = include_str!("../templates/android/settings.gradle.kts.tmpl");
 const BUILD_GRADLE_TMPL: &str = include_str!("../templates/android/build.gradle.kts.tmpl");
 const GRADLE_PROPERTIES_TMPL: &str = include_str!("../templates/android/gradle.properties.tmpl");
@@ -91,6 +95,10 @@ pub struct CreatedProject {
     pub dir: PathBuf,
     /// Ruta absoluta de su `Cargo.toml`.
     pub cargo_manifest: PathBuf,
+    /// Ruta absoluta del motor usado.
+    pub engine: PathBuf,
+    /// Archivos que ya existían y se conservaron (solo [`init`]).
+    pub kept: Vec<&'static str>,
     /// Nombre del paquete Cargo.
     pub name: String,
     /// applicationId Android.
@@ -109,8 +117,6 @@ struct PlannedFile {
 
 /// Valores UTF-8 ya validados que se interpolan en las plantillas.
 struct TemplateVars<'a> {
-    project_path: &'a str,
-    cargo_manifest: &'a str,
     name: &'a str,
     lib_name: &'a str,
     app_id: &'a str,
@@ -140,9 +146,70 @@ enum DirState {
     Missing,
 }
 
+/// Archivos que [`init`] conserva si ya existen: no afectan a la compilación.
+const KEEP_ON_INIT: &[&str] = &["README.md", ".gitignore"];
+
+/// Carpetas que [`init`] exige vacías o inexistentes: Cargo y Gradle compilan
+/// lo que encuentren dentro.
+const EMPTY_ON_INIT: &[&str] = &["src", "android"];
+
 /// Valida todo y genera el proyecto en el destino indicado.
 pub fn create(opts: &NewOptions) -> Result<CreatedProject, String> {
     let dir = resolve_destination(&opts.path)?;
+    generate(dir, opts, false)
+}
+
+/// Genera el proyecto en la carpeta existente `opts.path` sin tocar lo que ya
+/// contiene.
+pub fn init(opts: &NewOptions) -> Result<CreatedProject, String> {
+    let dir = fs::canonicalize(&opts.path)
+        .map_err(|e| format!("no se pudo abrir la carpeta '{}': {e}", opts.path))?;
+    let home = crate::env::home().and_then(|home| fs::canonicalize(home).ok());
+    if dir.parent().is_none() || home.as_deref() == Some(dir.as_path()) {
+        return Err(format!(
+            "'{}' no es una carpeta de proyecto. Creá una y ejecutá `nui init` adentro, o usá \
+             `nui new mi-app`.",
+            dir.display()
+        ));
+    }
+    if dir.join(".nui/scaffold.toml").is_file() && dir.join("Cargo.toml").is_file() {
+        return Err("esta carpeta ya es una aplicación NUI. Para abrirla: `nui dev`.".to_string());
+    }
+    generate(dir, opts, true)
+}
+
+/// Choques entre `files` y el contenido previo de `dir`. No escribe.
+///
+/// Usa `symlink_metadata`: un enlace simbólico cuenta como contenido previo,
+/// aunque esté roto.
+fn init_conflicts(dir: &Path, files: &[PlannedFile]) -> Vec<String> {
+    let mut conflicts: Vec<String> = EMPTY_ON_INIT
+        .iter()
+        .filter(|name| match fs::symlink_metadata(dir.join(name)) {
+            Ok(meta) if meta.is_dir() => {
+                fs::read_dir(dir.join(name)).is_ok_and(|mut entries| entries.next().is_some())
+            }
+            Ok(_) => true,
+            Err(_) => false,
+        })
+        .map(|name| format!("{name}/ ya tiene contenido"))
+        .collect();
+    for file in files {
+        if EMPTY_ON_INIT
+            .iter()
+            .any(|name| Path::new(file.relative).starts_with(name))
+        {
+            continue;
+        }
+        if fs::symlink_metadata(dir.join(file.relative)).is_ok() {
+            conflicts.push(format!("{} ya existe", file.relative));
+        }
+    }
+    conflicts
+}
+
+/// Valida nombre, identificador y motor, y escribe los archivos.
+fn generate(dir: PathBuf, opts: &NewOptions, in_place: bool) -> Result<CreatedProject, String> {
     let (name, lib_name) = resolve_name(&dir, opts.name.as_deref())?;
     let app_id = match opts.app_id.as_deref() {
         Some(id) => {
@@ -178,38 +245,90 @@ pub fn create(opts: &NewOptions) -> Result<CreatedProject, String> {
         ));
     }
 
-    // Ruta relativa portable desde <proyecto>/android; si no se puede
-    // relativizar se usa la absoluta explícita.
-    let android_dir = dir.join("android");
-    let engine_java_path =
-        scaffold::relative_path(&engine_java, &android_dir).unwrap_or_else(|| engine_java.clone());
+    let engine_link = scaffold::portable_path(&engine, &dir);
+    let ui_link = scaffold::portable_path(&ui, &dir);
+    let engine_java_path = scaffold::portable_path(&engine_java, &dir.join("android"));
 
-    // Las rutas que se interpolan en Cargo/README/comandos deben ser UTF-8:
-    // `display()` es lossy y no sirve para un manifiesto ni para shell.
-    let cargo_manifest = dir.join("Cargo.toml");
-    let files = {
+    // Las rutas que se interpolan en Cargo y Gradle deben ser UTF-8:
+    // `display()` es lossy y no sirve para un manifiesto.
+    utf8_path(&dir, "el destino")?;
+    let mut files = {
         let vars = TemplateVars {
-            project_path: utf8_path(&dir, "el destino")?,
-            cargo_manifest: utf8_path(&cargo_manifest, "el Cargo.toml generado")?,
             name: &name,
             lib_name: &lib_name,
             app_id: &app_id,
-            engine_path: utf8_path(&engine, "--engine")?,
-            ui_path: utf8_path(&ui, "--ui")?,
+            engine_path: utf8_path(&engine_link, "--engine")?,
+            ui_path: utf8_path(&ui_link, "--ui")?,
             engine_java_path: utf8_path(&engine_java_path, "engine/android/java")?,
         };
         // Todas las validaciones pasaron: recién ahora se arman las
         // plantillas en memoria. Ningún archivo se escribe antes de este punto.
         plan_files(&vars)?
     };
+    if let Some(lock) = engine_lockfile(&engine) {
+        files.push(PlannedFile {
+            relative: "Cargo.lock",
+            bytes: lock.into_bytes(),
+            executable: false,
+        });
+    }
+    let mut kept = Vec::new();
+    if in_place {
+        files.retain(|file| {
+            let keep = KEEP_ON_INIT.contains(&file.relative)
+                && fs::symlink_metadata(dir.join(file.relative)).is_ok();
+            if keep {
+                kept.push(file.relative);
+            }
+            !keep
+        });
+        let conflicts = init_conflicts(&dir, &files);
+        if !conflicts.is_empty() {
+            return Err(format!(
+                "no se puede crear la aplicación acá sin pisar archivos tuyos:\n  - {}\n\
+                 No se escribió nada. Movelos, o creá la app en otra carpeta con \
+                 `nui new mi-app`.",
+                conflicts.join("\n  - ")
+            ));
+        }
+    }
     write_files(&dir, &files)?;
     Ok(CreatedProject {
+        cargo_manifest: dir.join("Cargo.toml"),
         dir,
-        cargo_manifest,
+        engine,
+        kept,
         name,
         app_id,
         lib_name,
     })
+}
+
+/// `Cargo.lock` inicial con las versiones que el motor ya tiene probadas.
+///
+/// Sin él la primera compilación resuelve versiones nuevas: necesita Internet y
+/// puede elegir una que el motor no probó. Se copian solo los paquetes de
+/// registro; Cargo agrega los locales y descarta los que la app no usa. Si el
+/// motor no trae un `Cargo.lock` reconocible, la app se genera sin él.
+fn engine_lockfile(engine: &Path) -> Option<String> {
+    let text = fs::read_to_string(engine.parent()?.join("Cargo.lock")).ok()?;
+    let mut blocks = text.split("[[package]]\n");
+    let header = blocks.next()?;
+    if !header.lines().any(|line| line.trim() == "version = 4") {
+        return None;
+    }
+    let packages: Vec<&str> = blocks
+        .filter(|block| block.contains("\nsource = \"registry+"))
+        .collect();
+    if packages.is_empty() {
+        return None;
+    }
+    let mut out = header.to_string();
+    for package in packages {
+        out.push_str("[[package]]\n");
+        out.push_str(package);
+    }
+    Some(out)
 }
 
 /// Resuelve el destino a una ruta absoluta sin seguir un symlink final y
@@ -321,8 +440,10 @@ fn resolve_name(dir: &Path, explicit: Option<&str>) -> Result<(String, String), 
             })?;
             validate_package_name(base).map_err(|e| {
                 format!(
-                    "el basename del destino '{base}' no sirve como paquete \
-                     Cargo: {e}\nIndicá --name <paquete>."
+                    "'{base}' no sirve como nombre de paquete: {e}\n\
+                     La carpeta puede llamarse así, pero el paquete necesita otro nombre: \
+                     agregá `--name {}`.",
+                    suggested_name(base)
                 )
             })?;
             base.to_string()
@@ -330,6 +451,36 @@ fn resolve_name(dir: &Path, explicit: Option<&str>) -> Result<(String, String), 
     };
     let lib_name = name.replace('-', "_");
     Ok((name, lib_name))
+}
+
+/// Nombre de paquete válido parecido a `name`, para sugerirlo en el error.
+fn suggested_name(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.to_lowercase().chars() {
+        let plain = match ch {
+            'á' | 'à' | 'ä' | 'â' | 'ã' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' | 'õ' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            ch if ch.is_ascii_alphanumeric() || ch == '_' => ch,
+            _ => '-',
+        };
+        if plain != '-' || !(out.is_empty() || out.ends_with('-')) {
+            out.push(plain);
+        }
+    }
+    let out = out.trim_matches('-').to_string();
+    if validate_package_name(&out).is_ok() {
+        return out;
+    }
+    let prefixed = format!("app-{out}");
+    match validate_package_name(&prefixed) {
+        Ok(()) if !out.is_empty() => prefixed,
+        _ => "mi-app".to_string(),
+    }
 }
 
 /// Validación conservadora de un nombre de paquete Cargo y del target de
@@ -466,7 +617,7 @@ fn validate_app_id(id: &str) -> Result<(), String> {
 
 /// Resuelve `--engine`/`--ui` o el crate del checkout compile-time, y valida
 /// el `[package] name` sin invocar Cargo.
-fn resolve_dependency(
+pub(crate) fn resolve_dependency(
     flag: &str,
     explicit: Option<&str>,
     expected: &str,
@@ -594,6 +745,11 @@ fn plan_files(vars: &TemplateVars<'_>) -> Result<Vec<PlannedFile>, String> {
         PlannedFile {
             relative: "src/ui.rs",
             bytes: render(UI_RS_TMPL).into_bytes(),
+            executable: false,
+        },
+        PlannedFile {
+            relative: ".gitignore",
+            bytes: render(GITIGNORE_TMPL).into_bytes(),
             executable: false,
         },
         PlannedFile {
@@ -762,10 +918,6 @@ fn render_template(template: &str, vars: &TemplateVars<'_>) -> String {
         ("{{name_md}}", vars.name.to_string()),
         ("{{lib_name_md}}", vars.lib_name.to_string()),
         ("{{app_id_md}}", vars.app_id.to_string()),
-        ("{{project_path_sh}}", shell_quote(vars.project_path)),
-        ("{{cargo_manifest_sh}}", shell_quote(vars.cargo_manifest)),
-        ("{{engine_path_sh}}", shell_quote(vars.engine_path)),
-        ("{{ui_path_sh}}", shell_quote(vars.ui_path)),
     ];
     // Sustitución en UNA pasada: los valores insertados nunca se reinterpretan
     // como tokens (una ruta podría contener literalmente `{{...}}`).
@@ -829,6 +981,18 @@ fn write_files(dir: &Path, files: &[PlannedFile]) -> Result<(), String> {
             }
         }
         if let Err(e) = fs::create_dir(&current) {
+            // Todavía no se creó nada: no hay restos que explicar.
+            if created_dirs.is_empty() {
+                let hint = if e.kind() == std::io::ErrorKind::PermissionDenied {
+                    "\nNo tenés permiso para escribir ahí. Probá en una carpeta tuya."
+                } else {
+                    ""
+                };
+                return Err(format!(
+                    "no se pudo crear el directorio '{}': {e}{hint}",
+                    current.display()
+                ));
+            }
             let msg = format!(
                 "no se pudo crear el directorio '{}': {e}",
                 current.display()
@@ -863,6 +1027,15 @@ fn write_files(dir: &Path, files: &[PlannedFile]) -> Result<(), String> {
 
     let mut created_files: Vec<CreatedNode> = Vec::new();
     for file in files {
+        // Ctrl+C a mitad de la escritura: se limpia lo propio y se informa.
+        if crate::dev::interrupted() {
+            return Err(failure_with_cleanup(
+                "creación interrumpida".to_string(),
+                dir,
+                &created_files,
+                &created_dirs,
+            ));
+        }
         if let Err(e) = validate_file_parent(dir, file.relative) {
             let msg = format!("no se pudo validar el padre de '{}': {e}", file.relative);
             return Err(failure_with_cleanup(
@@ -1120,9 +1293,8 @@ fn remove_owned_node(dir: &Path, node: &CreatedNode, is_dir: bool) -> bool {
 fn generation_failure(original: String, dir: &Path, cleaned: bool) -> String {
     if cleaned {
         format!(
-            "{original}\nLa generación no se completó (posible generación \
-             parcial en '{}'); se limpiaron los archivos propios creados. \
-             Revisá que no quede nada ajeno.",
+            "{original}\nLa creación no se completó: se borraron los archivos que ya se habían \
+             escrito en '{}'.",
             dir.display()
         )
     } else {
@@ -1183,7 +1355,7 @@ pub(crate) fn shell_quote(value: &str) -> String {
 }
 
 /// Escapa un valor para una cadena básica TOML entre comillas dobles.
-fn escape_toml_basic(value: &str) -> String {
+pub(crate) fn escape_toml_basic(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
         match ch {
@@ -1223,7 +1395,7 @@ fn escape_xml_attr(value: &str) -> String {
 ///
 /// Delegado en [`scaffold::escape_kotlin_string`] para compartir exactamente
 /// las mismas reglas con `nui sync android`.
-fn escape_gradle_string(value: &str) -> String {
+pub(crate) fn escape_gradle_string(value: &str) -> String {
     scaffold::escape_kotlin_string(value)
 }
 
@@ -1441,16 +1613,17 @@ mod tests {
                 && generated_readme.contains("NUI_KEYSTORE_PASSWORD"),
             "README generado debe explicar publicación Android: {generated_readme}"
         );
-        let engine_literal = escape_toml_basic(&engine.display().to_string());
-        let ui_literal = escape_toml_basic(&ui.display().to_string());
-        assert!(
-            cargo.contains(&format!("engine = {{ path = \"{engine_literal}\" }}")),
-            "Cargo.toml: {cargo}"
-        );
-        assert!(
-            cargo.contains(&format!("ui = {{ path = \"{ui_literal}\" }}")),
-            "Cargo.toml: {cargo}"
-        );
+        // Rutas relativas: la carpeta que contiene app y motor se puede mover.
+        for (name, library) in [("engine", &engine), ("ui", &ui)] {
+            assert!(
+                cargo.contains(&format!("{name} = {{ path = \"../{name}\" }}")),
+                "Cargo.toml: {cargo}"
+            );
+            assert_eq!(
+                std::fs::canonicalize(created.dir.join("..").join(name)).expect("ruta relativa"),
+                std::fs::canonicalize(library).expect("biblioteca"),
+            );
+        }
 
         // El parser REAL del scaffold lee la app-id, el ABI y el lib_name.
         let gradle = std::fs::read_to_string(created.dir.join("android/app/build.gradle.kts"))
@@ -1870,27 +2043,19 @@ mod tests {
     fn path_deps_escapan_comillas_y_backslash_en_toml() {
         // La ruta canónica puede contener comillas/backslashes en Unix; el
         // token TOML debe escaparlos, no romper el manifiesto.
-        let root = temp_root("escape\"path\\dir");
-        let (engine, ui) = fake_libraries(&root);
+        let root = temp_root("escape");
+        // La carpeta especial queda dentro de la ruta relativa app → motor.
+        let (engine, ui) = fake_libraries(&root.join("lib\"raria\\dir"));
         let dest = root.join("app");
         let created =
             create(&options(&dest, None, None, &engine, &ui)).expect("generar con ruta escapada");
 
         let cargo =
             std::fs::read_to_string(&created.cargo_manifest).expect("leer Cargo.toml escapado");
-        let engine_repr = engine.display().to_string();
-        if engine_repr.contains('"') {
-            assert!(
-                cargo.contains("\\\""),
-                "las comillas de la ruta deben escaparse: {cargo}"
-            );
-        }
-        if engine_repr.contains('\\') {
-            assert!(
-                cargo.contains("\\\\"),
-                "los backslashes de la ruta deben escaparse: {cargo}"
-            );
-        }
+        assert!(
+            cargo.contains(r#"engine = { path = "../lib\"raria\\dir/engine" }"#),
+            "comillas y backslashes de la ruta deben escaparse: {cargo}"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1919,30 +2084,28 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn readme_cita_rutas_peligrosas_sin_ejecutar_shell() {
+    fn readme_no_copia_rutas_peligrosas_ni_ejecuta_shell() {
         let root = temp_root("readme $(touch pwn) `id` 'q'");
         let (engine, ui) = fake_libraries(&root);
         let dest = root.join("app");
         let created =
             create(&options(&dest, None, None, &engine, &ui)).expect("generar con ruta peligrosa");
         let readme = std::fs::read_to_string(created.dir.join("README.md")).expect("leer README");
-        let dir_text = created.dir.to_str().expect("destino UTF-8");
-        let manifest_text = created.cargo_manifest.to_str().expect("Cargo.toml UTF-8");
 
-        assert!(readme.contains(&shell_quote(dir_text)), "{readme}");
-        assert!(readme.contains(&shell_quote(manifest_text)), "{readme}");
-        assert!(readme.contains("quoting POSIX"), "{readme}");
-        assert!(readme.contains("nui build "), "{readme}");
-        assert!(readme.contains("nui install -mac "), "{readme}");
-        assert!(readme.contains("nui install -mac\n"), "{readme}");
-        assert!(readme.contains("nui install -android\n"), "{readme}");
-        assert!(
-            readme.contains("nui install -android --debug\n"),
-            "{readme}"
-        );
-        assert!(readme.contains("nui install -android --apk\n"), "{readme}");
-        assert!(!readme.contains("--manifest-path \""), "{readme}");
-        assert!(!readme.contains("nui build \""), "{readme}");
+        // Los comandos se ejecutan en la carpeta de la app: no hace falta citar
+        // ninguna ruta de esta computadora.
+        let root_text = root.to_str().expect("raíz UTF-8");
+        assert!(!readme.contains(root_text), "{readme}");
+        assert!(!readme.contains("touch pwn"), "{readme}");
+        for command in [
+            "nui dev\n",
+            "nui dev android",
+            "nui run",
+            "nui build apk",
+            "nui doctor",
+        ] {
+            assert!(readme.contains(command), "falta `{command}`: {readme}");
+        }
         // No se ejecutó ningún shell: el path es literal, no una sustitución.
         assert!(!root.join("pwn").exists());
 
@@ -2149,6 +2312,314 @@ mod tests {
         }
         assert!(foreign_dir.is_dir(), "no debe borrar lo ajeno");
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Ejecuta `init` sobre `dir` sin cambiar la carpeta actual del proceso.
+    fn init_in(dir: &Path, name: Option<&str>, root: &Path) -> Result<CreatedProject, String> {
+        let engine = root.join("engine");
+        let ui = root.join("ui");
+        init(&options(dir, name, None, &engine, &ui))
+    }
+
+    fn listing(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).expect("listar").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                out.push((path.clone(), Vec::new()));
+                out.extend(listing(&path));
+            } else {
+                out.push((path.clone(), std::fs::read(&path).expect("leer")));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn init_genera_lo_mismo_que_new() {
+        let root = temp_root("init-igual");
+        let (engine, ui) = fake_libraries(&root);
+        let made = create(&options(&root.join("tienda"), None, None, &engine, &ui)).expect("new");
+        let other = root.join("aparte/tienda");
+        std::fs::create_dir_all(&other).expect("carpeta vacía");
+        // Misma profundidad respecto del motor: se compara con otra `new`.
+        let twin = create(&options(
+            &root.join("aparte/gemela"),
+            Some("tienda"),
+            None,
+            &engine,
+            &ui,
+        ))
+        .expect("new gemela");
+        let created = init_in(&other, None, &root).expect("init");
+        assert_eq!((created.name.as_str(), created.kept.len()), ("tienda", 0));
+        assert_eq!(created.app_id, made.app_id);
+        let names = |dir: &Path| -> Vec<(PathBuf, Vec<u8>)> {
+            listing(dir)
+                .into_iter()
+                .map(|(path, bytes)| (path.strip_prefix(dir).expect("dentro").to_path_buf(), bytes))
+                .collect()
+        };
+        assert_eq!(names(&created.dir), names(&twin.dir));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn init_conserva_readme_gitignore_y_git() {
+        let root = temp_root("init-conserva");
+        fake_libraries(&root);
+        let dir = root.join("tienda");
+        std::fs::create_dir_all(dir.join(".git")).expect("carpeta con git");
+        std::fs::write(dir.join("README.md"), "mío").expect("README");
+        std::fs::write(dir.join(".gitignore"), "propio").expect(".gitignore");
+        std::fs::write(dir.join("notas.txt"), "notas").expect("notas");
+        let mut created = init_in(&dir, None, &root).expect("init");
+        created.kept.sort();
+        assert_eq!(created.kept, [".gitignore", "README.md"]);
+        for (name, content) in [
+            ("README.md", "mío"),
+            (".gitignore", "propio"),
+            ("notas.txt", "notas"),
+        ] {
+            assert_eq!(
+                std::fs::read_to_string(dir.join(name)).expect(name),
+                content
+            );
+        }
+        assert!(dir.join("src/ui.rs").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn init_con_conflictos_no_escribe_nada() {
+        let root = temp_root("init-conflicto");
+        fake_libraries(&root);
+        let dir = root.join("tienda");
+        std::fs::write(root.join("Cargo.lock"), LOCK).expect("lock del motor");
+        std::fs::create_dir_all(dir.join("src")).expect("src");
+        std::fs::write(dir.join("src/main.rs"), "fn main() {}").expect("main");
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"mía\"\n").expect("Cargo");
+        std::fs::write(dir.join("Cargo.lock"), "x").expect("lock");
+        let before = listing(&dir);
+        let error = init_in(&dir, None, &root).expect_err("hay conflictos");
+        for expected in ["src/", "Cargo.toml", "Cargo.lock", "nui new"] {
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
+        assert_eq!(listing(&dir), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn init_sobre_una_app_nui_dice_como_abrirla() {
+        let root = temp_root("init-app");
+        fake_libraries(&root);
+        let dir = root.join("tienda");
+        std::fs::create_dir_all(&dir).expect("carpeta");
+        init_in(&dir, None, &root).expect("primera vez");
+        let before = listing(&dir);
+        let error = init_in(&dir, None, &root).expect_err("ya es una app");
+        assert!(error.contains("nui dev"), "{error}");
+        assert_eq!(listing(&dir), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn init_no_escribe_a_traves_de_enlaces() {
+        let root = temp_root("init-enlace");
+        fake_libraries(&root);
+        let (dir, outside) = (root.join("tienda"), root.join("afuera"));
+        std::fs::create_dir_all(&dir).expect("carpeta");
+        std::fs::create_dir_all(&outside).expect("afuera");
+        std::os::unix::fs::symlink(&outside, dir.join("src")).expect("enlace");
+        assert!(init_in(&dir, None, &root).is_err());
+        assert!(listing(&outside).is_empty(), "no se escribe afuera");
+        assert!(!dir.join("Cargo.toml").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn una_carpeta_con_nombre_invalido_sugiere_name() {
+        let root = temp_root("init-nombre");
+        fake_libraries(&root);
+        let dir = root.join("Mi tienda ñ");
+        std::fs::create_dir_all(&dir).expect("carpeta");
+        let error = init_in(&dir, None, &root).expect_err("nombre inválido");
+        assert!(error.contains("--name mi-tienda-n"), "{error}");
+        assert!(listing(&dir).is_empty());
+        let created = init_in(&dir, Some("mi-tienda"), &root).expect("con --name");
+        assert_eq!(created.name, "mi-tienda");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn la_app_nueva_no_nombra_carpetas_de_esta_computadora() {
+        let root = temp_root("portable");
+        let (engine, ui) = fake_libraries(&root);
+        let created =
+            create(&options(&root.join("tienda"), None, None, &engine, &ui)).expect("new");
+        let here = std::fs::canonicalize(&root)
+            .expect("raíz")
+            .display()
+            .to_string();
+        for (path, bytes) in listing(&created.dir) {
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(
+                !text.contains(&here),
+                "{} contiene una ruta absoluta",
+                path.display()
+            );
+        }
+        let ignored = std::fs::read_to_string(created.dir.join(".gitignore")).expect(".gitignore");
+        assert!(ignored.lines().any(|line| line == "/target/"), "{ignored}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn el_proyecto_y_el_motor_se_mueven_juntos() {
+        let root = temp_root("mover");
+        let (engine, ui) = fake_libraries(&root.join("junto"));
+        create(&options(
+            &root.join("junto/tienda"),
+            None,
+            None,
+            &engine,
+            &ui,
+        ))
+        .expect("new");
+        std::fs::rename(root.join("junto"), root.join("otro lugar")).expect("mover");
+        let moved = root.join("otro lugar/tienda");
+        assert_eq!(crate::preflight::engine(&moved), Ok(()));
+        assert_eq!(crate::preflight::engine_java(&moved), Ok(()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sync_engine_repara_una_app_movida() {
+        use crate::sync::SyncMode;
+        let root = temp_root("reparar");
+        let (engine, ui) = fake_libraries(&root);
+        create(&options(&root.join("tienda"), None, None, &engine, &ui)).expect("new");
+        std::fs::create_dir_all(root.join("a/b")).expect("carpetas");
+        let moved = root.join("a/b/tienda");
+        std::fs::rename(root.join("tienda"), &moved).expect("mover");
+
+        let broken = crate::preflight::engine(&moved).expect_err("rutas rotas");
+        assert!(
+            broken.contains("nui sync engine") && broken.contains("--apply"),
+            "{broken}"
+        );
+        assert!(crate::preflight::engine_java(&moved).is_err());
+
+        let engine_text = engine.display().to_string();
+        let before = listing(&moved);
+        let plan =
+            crate::relink::run(&moved, Some(&engine_text), None, SyncMode::Plan).expect("plan");
+        assert_eq!((plan.changes.len(), plan.applied), (3, false), "{plan:?}");
+        assert_eq!(listing(&moved), before, "el plan no escribe");
+
+        let done =
+            crate::relink::run(&moved, Some(&engine_text), None, SyncMode::Apply).expect("apply");
+        assert!(done.applied && done.conflicts.is_empty(), "{done:?}");
+        assert_eq!(crate::preflight::engine(&moved), Ok(()));
+        assert_eq!(crate::preflight::engine_java(&moved), Ok(()));
+        let again = crate::relink::run(&moved, None, None, SyncMode::Check).expect("check");
+        assert!(again.changes.is_empty(), "{again:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sync_engine_cambia_solo_las_rutas() {
+        use crate::sync::SyncMode;
+        let root = temp_root("solo-rutas");
+        let (engine, ui) = fake_libraries(&root);
+        let other = root.join("otro motor");
+        let (new_engine, _) = {
+            std::fs::create_dir_all(&other).expect("otra carpeta");
+            (fake_crate(&other, "engine"), fake_crate(&other, "ui"))
+        };
+        let dir = create(&options(&root.join("tienda"), None, None, &engine, &ui))
+            .expect("new")
+            .dir;
+        let manifest = dir.join("Cargo.toml");
+        let original = std::fs::read_to_string(&manifest).expect("Cargo.toml");
+        let custom = format!("{original}\n# comentario propio con engine = \"../engine\"\n");
+        std::fs::write(&manifest, &custom).expect("personalizar");
+        let target = new_engine.display().to_string();
+        crate::relink::run(&dir, Some(&target), None, SyncMode::Apply).expect("apply");
+        let after = std::fs::read_to_string(&manifest).expect("Cargo.toml");
+        let expected = custom
+            .replace(
+                "engine = { path = \"../engine\"",
+                "engine = { path = \"../otro motor/engine\"",
+            )
+            .replace(
+                "ui = { path = \"../ui\"",
+                "ui = { path = \"../otro motor/ui\"",
+            );
+        assert_eq!(after, expected);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sync_engine_no_reemplaza_dependencias_que_no_son_rutas() {
+        use crate::sync::SyncMode;
+        let root = temp_root("no-ruta");
+        let (engine, ui) = fake_libraries(&root);
+        let dir = create(&options(&root.join("tienda"), None, None, &engine, &ui))
+            .expect("new")
+            .dir;
+        let manifest = dir.join("Cargo.toml");
+        let text = std::fs::read_to_string(&manifest)
+            .expect("Cargo.toml")
+            .replace(
+                "engine = { path = \"../engine\"",
+                "engine = { git = \"https://ejemplo.invalid/motor\"",
+            );
+        std::fs::write(&manifest, &text).expect("git");
+        let target = engine.display().to_string();
+        let report =
+            crate::relink::run(&dir, Some(&target), None, SyncMode::Apply).expect("informe");
+        assert!(
+            !report.applied && !report.conflicts.is_empty(),
+            "{report:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&manifest).expect("Cargo.toml"),
+            text
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    const LOCK: &str = "version = 4\n\n\
+        [[package]]\nname = \"engine\"\nversion = \"0.1.0\"\n\n\
+        [[package]]\nname = \"libc\"\nversion = \"0.2.1\"\n\
+        source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+
+    #[test]
+    fn la_app_nueva_hereda_las_versiones_probadas_del_motor() {
+        let root = temp_root("lock");
+        let (engine, ui) = fake_libraries(&root);
+        std::fs::write(root.join("Cargo.lock"), LOCK).expect("lock del motor");
+        let created =
+            create(&options(&root.join("tienda"), None, None, &engine, &ui)).expect("new");
+        let lock = std::fs::read_to_string(created.dir.join("Cargo.lock")).expect("Cargo.lock");
+        assert!(lock.contains("name = \"libc\""), "{lock}");
+        assert!(
+            !lock.contains("name = \"engine\""),
+            "solo crates publicados: {lock}"
+        );
+
+        // Con un formato desconocido decide Cargo.
+        std::fs::write(
+            root.join("Cargo.lock"),
+            LOCK.replace("version = 4", "version = 9"),
+        )
+        .expect("lock futuro");
+        let created = create(&options(&root.join("otra"), None, None, &engine, &ui)).expect("new");
+        assert!(!created.dir.join("Cargo.lock").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

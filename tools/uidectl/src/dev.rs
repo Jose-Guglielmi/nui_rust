@@ -37,7 +37,7 @@ use crate::watch::{
     Answer, Reader, Tree, WatchFilter, WatchStep, normalize_watch_path, watch, watch_filtered,
 };
 #[cfg(unix)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 /// Límite para que una instancia relanzada complete el handshake hot v2.
 const HOT_READY_TIMEOUT: Duration = Duration::from_secs(15);
@@ -78,13 +78,75 @@ pub(crate) fn interrupted() -> bool {
 }
 
 #[cfg(unix)]
-fn install_interrupt_handler() {
+pub(crate) fn install_interrupt_handler() {
     INTERRUPTED.store(false, Ordering::Relaxed);
     // The handler only sets an atomic flag; cleanup remains in ordinary Rust.
     unsafe {
         let _ = signal(2, Some(handle_interrupt));
         let _ = signal(15, Some(handle_interrupt));
     }
+}
+
+/// App abierta en primer plano y señal que la cerró. Los usa el manejador.
+#[cfg(unix)]
+static FOREGROUND_APP: AtomicI32 = AtomicI32::new(0);
+#[cfg(unix)]
+static FOREGROUND_SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+
+/// Pasa la señal a la app. Solo usa átomos y `kill`, seguros en un manejador.
+#[cfg(unix)]
+extern "C" fn forward_signal(received: i32) {
+    FOREGROUND_SIGNAL.store(received, Ordering::SeqCst);
+    let app = FOREGROUND_APP.load(Ordering::SeqCst);
+    if app > 0 {
+        unsafe {
+            kill(app, received);
+        }
+    }
+}
+
+/// Abre `command` y espera a que termine, sin dejar la app huérfana.
+///
+/// Con Ctrl+C la terminal avisa a los dos procesos, pero otro programa puede
+/// terminar solo a `nui`. La señal se reenvía y `nui` termina por esa misma
+/// señal, así que quien lo llamó ve el mismo resultado que sin manejador.
+#[cfg(unix)]
+pub(crate) fn run_foreground(command: &mut Command) -> std::io::Result<std::process::ExitStatus> {
+    FOREGROUND_APP.store(0, Ordering::SeqCst);
+    FOREGROUND_SIGNAL.store(0, Ordering::SeqCst);
+    let set = |handler: Option<extern "C" fn(i32)>| unsafe {
+        let _ = signal(2, handler);
+        let _ = signal(15, handler);
+    };
+    set(Some(forward_signal));
+    let result = command.spawn().and_then(|mut app| {
+        FOREGROUND_APP.store(app.id() as i32, Ordering::SeqCst);
+        // Una señal pudo llegar antes de conocer el pid de la app.
+        let early = FOREGROUND_SIGNAL.load(Ordering::SeqCst);
+        if early > 0 {
+            forward_signal(early);
+        }
+        app.wait()
+    });
+    FOREGROUND_APP.store(0, Ordering::SeqCst);
+    set(None);
+    let received = FOREGROUND_SIGNAL.load(Ordering::SeqCst);
+    if received > 0 {
+        unsafe {
+            kill(std::process::id() as i32, received);
+        }
+    }
+    result
+}
+
+#[cfg(not(unix))]
+pub(crate) fn run_foreground(command: &mut Command) -> std::io::Result<std::process::ExitStatus> {
+    command.status()
 }
 
 /// Plataforma de `nui dev`.
@@ -695,6 +757,10 @@ fn run_mac(spec: &str, release: bool, watch_deps: bool) -> Result<(), String> {
     let mut applied = BTreeMap::new();
     let mut assets = SentAssets::default();
     let mut overlay = false;
+    // Al terminar `nui` desde otro programa (un editor, por ejemplo) solo recibe
+    // la señal `nui`: tiene que cerrar la app y borrar su estado temporal.
+    #[cfg(unix)]
+    install_interrupt_handler();
     watch(&roots, &meta.target_directory, |step| match step {
         WatchStep::Poll => {
             child.try_reap();

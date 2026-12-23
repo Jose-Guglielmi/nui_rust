@@ -76,9 +76,17 @@ pub fn home() -> Option<PathBuf> {
 
 /// Ejecuta todas las cascadas de detección.
 pub fn detect() -> Env {
+    let mut env = detect_static();
+    env.platform_tools_version = env.adb.as_deref().and_then(adb_version);
+    env.avds = env.emulator.as_deref().map(list_avds).unwrap_or_default();
+    env
+}
+
+/// Igual que [`detect`], sin ejecutar `adb` ni `emulator`: la versión de
+/// platform-tools y los AVD quedan vacíos.
+pub fn detect_static() -> Env {
     let sdk = find_sdk();
     let adb = find_adb(sdk.as_deref());
-    let platform_tools_version = adb.as_deref().and_then(adb_version);
     let ndk = find_ndk(sdk.as_deref());
     let java_home = find_java_home();
     let sdkmanager = find_sdkmanager(sdk.as_deref());
@@ -86,17 +94,16 @@ pub fn detect() -> Env {
         .as_deref()
         .map(|sdk| sdk.join("emulator").join(emulator_bin()));
     let emulator = emulator.filter(|p| p.exists());
-    let avds = emulator.as_deref().map(list_avds).unwrap_or_default();
 
     Env {
         sdk,
         adb,
-        platform_tools_version,
+        platform_tools_version: None,
         ndk,
         java_home,
         sdkmanager,
         emulator,
-        avds,
+        avds: Vec::new(),
     }
 }
 
@@ -166,7 +173,7 @@ fn adb_bin() -> &'static str {
 }
 
 /// Búsqueda tipo `which`: recorre `PATH` y devuelve la primera coincidencia existente.
-fn which(bin: &str) -> Option<PathBuf> {
+pub(crate) fn which(bin: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
         let cand = dir.join(bin);
@@ -337,13 +344,15 @@ pub fn find_java_home() -> Option<PathBuf> {
         }
     }
     // 2) Helper oficial de macOS.
-    if is_mac() {
-        let out = Command::new("/usr/libexec/java_home")
+    // Si no encuentra ninguno falla, y hay que seguir buscando: un
+    // `openjdk@17` de Homebrew no se registra ahí.
+    if is_mac()
+        && let Ok(out) = Command::new("/usr/libexec/java_home")
             .arg("-v")
             .arg("17")
             .output()
-            .ok()
-            .filter(|o| o.status.success())?;
+        && out.status.success()
+    {
         let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if !line.is_empty() && Path::new(&line).is_dir() {
             return Some(PathBuf::from(line));

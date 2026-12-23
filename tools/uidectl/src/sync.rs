@@ -143,19 +143,34 @@ pub fn run(root: &Path, mode: SyncMode) -> Result<SyncReport, SyncError> {
         ))
     })?;
 
+    let files: Vec<(&'static str, &str)> = plan
+        .edits
+        .iter()
+        .map(|edit| (edit.relative, edit.updated.as_str()))
+        .collect();
+    report.writes = replace_files(&canonical_root, &files)?;
+    Ok(report)
+}
+
+/// Reemplaza varios archivos del proyecto y devuelve cuántos escribió.
+///
+/// `canonical_root` tiene que ser la ruta canónica. Comprueba todos los
+/// destinos antes de la primera escritura; cada reemplazo es atómico, pero el
+/// conjunto no es una transacción.
+pub(crate) fn replace_files(
+    canonical_root: &Path,
+    files: &[(&'static str, &str)],
+) -> Result<usize, SyncError> {
     // Preflight: ningún target puede ser symlink ni salirse del proyecto.
     // Se hace ANTES de la primera escritura.
-    for edit in &plan.edits {
-        preflight_target(&canonical_root, edit.relative)?;
+    for (relative, _) in files {
+        preflight_target(canonical_root, relative)?;
     }
 
     let mut written: Vec<&'static str> = Vec::new();
-    for edit in &plan.edits {
-        match write_atomic(&canonical_root, edit.relative, &edit.updated) {
-            Ok(()) => {
-                written.push(edit.relative);
-                report.writes += 1;
-            }
+    for (relative, content) in files {
+        match write_atomic(canonical_root, relative, content) {
+            Ok(()) => written.push(relative),
             Err(e) => {
                 let ya = if written.is_empty() {
                     "ninguno".to_string()
@@ -170,7 +185,7 @@ pub fn run(root: &Path, mode: SyncMode) -> Result<SyncReport, SyncError> {
             }
         }
     }
-    Ok(report)
+    Ok(written.len())
 }
 
 /// Texto para consola. Incluye instrucciones manuales si hay conflictos.
@@ -422,6 +437,13 @@ fn plan_gradle(
             "el build.gradle.kts no se pudo parsear; revisalo manualmente.".to_string(),
         ));
     };
+    if let Some(missing) = snapshot.missing_engine_java() {
+        conflicts.push(format!(
+            "build.gradle.kts busca las clases Java del motor en '{missing}', que no \
+             existe. Corregilo con `nui sync engine --apply`."
+        ));
+        return Ok(());
+    }
     if gradle.has_source_sets {
         conflicts.push(
             "build.gradle.kts ya tiene un bloque/llamada `sourceSets` que no \

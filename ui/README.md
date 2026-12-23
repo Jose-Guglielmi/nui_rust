@@ -41,7 +41,8 @@ orden en desktop. La fábrica corre una vez al construir la UI, no al crear
 el `App::new(...)` exterior antes de `.lazy(...)`. `config_lazy` y `run_lazy`
 se conservan por compatibilidad y usan el título predeterminado `"UI Engine"`.
 `.background(...)` pinta la raíz.
-`nui new` todavía genera el arranque actual y no adopta esta forma.
+`nui new` genera `App::new(...).background(...).root(...)` con `ui::app::config`;
+para usar la fábrica diferida reemplazá `.root(...)` por `.lazy(...)`.
 La safe area del engine está habilitada por defecto; `config(app)` traduce
 `.safe_area(false)` a `EdgeToEdge`.
 

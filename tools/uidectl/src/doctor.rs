@@ -95,8 +95,19 @@ pub fn diagnose(root: &Path) -> Vec<Check> {
         ));
     }
 
-    check_cargo(&snapshot, &mut checks);
+    // Una app sin `android/` es solo de escritorio: no hay nada que bloquear.
+    let desktop_only = snapshot.cargo.is_some() && !snapshot.root.join("android").exists();
+    check_cargo(&snapshot, desktop_only, &mut checks);
     check_engine(&snapshot, &mut checks);
+    if desktop_only {
+        checks.push(check(
+            "Android",
+            Status::Warning,
+            "la app no tiene android/: es solo de escritorio",
+            Some("Para agregar Android creá una app con `nui new` y copiá su carpeta android/."),
+        ));
+        return checks;
+    }
     check_manifest(&snapshot, &mut checks);
     check_gradle(&snapshot, &mut checks);
     check_wrapper(&snapshot, &mut checks);
@@ -105,7 +116,7 @@ pub fn diagnose(root: &Path) -> Vec<Check> {
     checks
 }
 
-fn check_cargo(snapshot: &Snapshot, checks: &mut Vec<Check>) {
+fn check_cargo(snapshot: &Snapshot, desktop_only: bool, checks: &mut Vec<Check>) {
     let Some(cargo) = &snapshot.cargo else {
         checks.push(check(
             "Cargo.toml",
@@ -164,7 +175,7 @@ fn check_cargo(snapshot: &Snapshot, checks: &mut Vec<Check>) {
             "crate-type incluye cdylib",
             None,
         ));
-    } else {
+    } else if !desktop_only {
         checks.push(check(
             "cdylib",
             Status::Blocking,
@@ -225,7 +236,11 @@ fn check_engine(snapshot: &Snapshot, checks: &mut Vec<Check>) {
                 "engine (path)",
                 Status::Blocking,
                 message,
-                Some("Declará engine como dependencia path local en Cargo.toml."),
+                Some(if engine_dependency.is_some() {
+                    "Si moviste la app o el motor: `nui sync engine --apply`."
+                } else {
+                    "Declará engine como dependencia path local en Cargo.toml."
+                }),
             )),
         }
     }
@@ -658,6 +673,13 @@ fn check_gradle(snapshot: &Snapshot, checks: &mut Vec<Check>) {
                     format!("java.srcDir → {}", engine_java.display()),
                     None,
                 ));
+            } else if let Some(missing) = snapshot.missing_engine_java() {
+                checks.push(check(
+                    "Java source set",
+                    Status::Blocking,
+                    format!("java.srcDir apunta a una carpeta que no existe: {missing}"),
+                    Some("Si moviste la app o el motor: `nui sync engine --apply`."),
+                ));
             } else if gradle.has_source_sets {
                 checks.push(check(
                     "Java source set",
@@ -795,22 +817,7 @@ pub fn render(checks: &[Check]) -> String {
     if checks.is_empty() {
         return "Doctor: no se ejecutó ningún check.\n".to_string();
     }
-    let width = checks.iter().map(|c| c.name.len()).max().unwrap_or(0);
-    let mut out = String::new();
-    for check in checks {
-        out.push_str(&format!(
-            "{} {name:<width$} [{label}] — {detail}\n",
-            check.status.symbol(),
-            name = check.name,
-            width = width,
-            label = check.status.label(),
-            detail = check.detail
-        ));
-        if let Some(hint) = &check.hint {
-            out.push_str(&format!("   ↳ {hint}\n"));
-        }
-    }
-
+    let mut out = render_checks(checks);
     let count = |status: Status| checks.iter().filter(|c| c.status == status).count();
     let ok = count(Status::Ok);
     let warnings = count(Status::Warning);
@@ -825,6 +832,26 @@ pub fn render(checks: &[Check]) -> String {
         out.push_str("  → Corregí los checks ✘ antes de compilar/empaquetar.\n");
     } else if legacy > 0 {
         out.push_str("  → Hay scaffold legacy: `nui sync android --apply` lo migra.\n");
+    }
+    out
+}
+
+/// Una línea por check, con su acción sugerida.
+pub fn render_checks(checks: &[Check]) -> String {
+    let width = checks.iter().map(|c| c.name.len()).max().unwrap_or(0);
+    let mut out = String::new();
+    for check in checks {
+        out.push_str(&format!(
+            "{} {name:<width$} [{label}] — {detail}\n",
+            check.status.symbol(),
+            name = check.name,
+            width = width,
+            label = check.status.label(),
+            detail = check.detail
+        ));
+        if let Some(hint) = &check.hint {
+            out.push_str(&format!("   ↳ {hint}\n"));
+        }
     }
     out
 }

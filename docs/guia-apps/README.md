@@ -22,11 +22,16 @@ cargo run -p ui --example app_basica
 
 ## Crear y arrancar una app
 
-Para crear el scaffold consumidor:
+Para crear una app y abrirla con recarga:
 
 ```bash
-nui new mi-app --engine /ruta/al/ui_rust/engine --ui /ruta/al/ui_rust/ui
+nui new mi-app
+cd mi-app
+nui dev
 ```
+
+Usa el motor del checkout desde el que se instaló `nui`. Para otro, ver
+«Mover o compartir una app» en la [referencia de nui](../../tools/uidectl/README.md).
 
 En escritorio, el punto de entrada mínimo puede delegar el loop al framework:
 
@@ -442,8 +447,10 @@ debug:
 
 ```bash
 cargo install --path tools/uidectl --bin nui --locked --offline
-nui dev -mac mi-app
-nui dev -android mi-app --serial <SERIAL>
+cd mi-app
+nui dev                          # escritorio
+nui dev android                  # el único emulador abierto
+nui dev android --device <ID>    # un dispositivo concreto
 ```
 
 Por defecto se vigila el código de la app; `--watch-deps` incluye dependencias

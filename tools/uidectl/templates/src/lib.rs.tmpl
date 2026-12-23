@@ -1,14 +1,8 @@
-//! Crate lib generado por `nui new`.
-//!
-//! Se compila como `rlib` para el binario de escritorio y como `cdylib`
-//! (`lib{{lib_name_md}}.so`) para Android. El glue de NativeActivity busca el
-//! símbolo `android_main` exportado aquí. El motor trae el backend Android
-//! (winit con `android-native-activity`) por su cuenta: la app solo depende de
-//! `engine` y `ui`.
+//! Entrada de Android (`lib{{lib_name_md}}.so`). La interfaz está en `src/ui.rs`.
 
 pub mod ui;
 
-/// Entry point de NativeActivity (solo existe en el target android).
+/// Punto de entrada que llama Android al abrir la app.
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub fn android_main(app: engine::AndroidApp) {

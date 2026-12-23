@@ -31,6 +31,8 @@ pub struct PackageMetadata {
     pub target_directory: PathBuf,
     /// Raíz del workspace Cargo consumidor (`workspace_root`).
     pub workspace_root: PathBuf,
+    /// Cantidad de paquetes del workspace: comparten `target_directory`.
+    pub workspace_members: usize,
     /// Dependencias declaradas con `path`, normalizadas contra el manifiesto.
     pub path_dependencies: Vec<PathBuf>,
     /// Crate `ui-view` resuelto en el grafo de dependencias, si aparece.
@@ -187,6 +189,11 @@ pub fn parse_package(json: &str, requested_manifest: &Path) -> Result<PackageMet
                 .to_path_buf()
         });
 
+    let workspace_members = root
+        .get("workspace_members")
+        .and_then(Json::as_array)
+        .map_or(1, |members| members.len());
+
     let mut path_dependencies = Vec::new();
     if let Some(dependencies) = pkg.get("dependencies").and_then(Json::as_array) {
         let base = manifest_path.parent().unwrap_or_else(|| Path::new("."));
@@ -272,6 +279,7 @@ pub fn parse_package(json: &str, requested_manifest: &Path) -> Result<PackageMet
         bins,
         target_directory,
         workspace_root,
+        workspace_members,
         path_dependencies,
         ui_view,
     })

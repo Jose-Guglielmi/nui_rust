@@ -63,14 +63,120 @@ pub fn select_target(adb: &Adb, target: &Target) -> Result<Adb, String> {
         .devices()
         .map_err(|e| format!("no se pudo listar los dispositivos (`adb devices`): {e}"))?;
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let selected = {
+        let stdin = io::stdin();
+        let stdout = io::stdout();
+        let mut input = stdin.lock();
+        let mut output = stdout.lock();
+        select_from_io(&devices, target, interactive, &mut input, &mut output)
+    };
+    check_state(&devices, selected).map(|serial| bind_serial(adb, serial))
+}
+
+/// Elige el destino de la sintaxis corta (`nui dev android`).
+///
+/// Igual que [`select_target`], salvo en automático: usa el emulador solo si es
+/// el único dispositivo y nunca elige un teléfono por su cuenta.
+pub fn select_careful(adb: &Adb, target: &Target) -> Result<Adb, String> {
+    if *target != Target::Auto {
+        return select_target(adb, target);
+    }
+    let devices = adb
+        .devices()
+        .map_err(|e| format!("no se pudo listar los dispositivos (`adb devices`): {e}"))?;
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let serial = {
         let stdin = io::stdin();
         let stdout = io::stdout();
         let mut input = stdin.lock();
         let mut output = stdout.lock();
-        select_from_io(&devices, target, interactive, &mut input, &mut output)?
+        careful_from_io(&devices, interactive, &mut input, &mut output)?
     };
     Ok(bind_serial(adb, serial))
+}
+
+/// Parte pura de [`select_careful`].
+fn careful_from_io<R: BufRead, W: Write>(
+    devices: &[DeviceInfo],
+    interactive: bool,
+    input: &mut R,
+    output: &mut W,
+) -> Result<String, String> {
+    let usable: Vec<&DeviceInfo> = devices.iter().filter(|d| d.state == "device").collect();
+    match usable.as_slice() {
+        [] => {
+            let problems = state_problems(devices);
+            Err(if problems.is_empty() {
+                "no hay ningún dispositivo Android conectado.\n\
+                 - Emulador: arrancalo con `nui emu` y repetí el comando.\n\
+                 - Teléfono: conectalo por USB con la depuración activada, o usá `nui pair`.\n\
+                 Para trabajar en esta computadora: `nui dev`."
+                    .to_string()
+            } else {
+                format!("no hay ningún dispositivo Android listo.\n{problems}")
+            })
+        }
+        [only] if only.is_emulator => Ok(only.serial.clone()),
+        _ if interactive => prompt_selection(&usable, input, output),
+        [phone] => Err(format!(
+            "hay un teléfono conectado, y `nui` no instala en un teléfono sin que lo elijas:\n{}\n\
+             Para usarlo agregá --device {}. Para un emulador: `nui emu`.",
+            listar_dispositivos(&usable),
+            phone.serial
+        )),
+        _ => Err(format!(
+            "hay varios dispositivos conectados; elegí uno con --device <id>:\n{}",
+            listar_dispositivos(&usable)
+        )),
+    }
+}
+
+/// Un dispositivo elegido que no está listo falla ahora, no después de
+/// compilar. Si no hubo ninguno, se agrega por qué.
+fn check_state(devices: &[DeviceInfo], selected: Result<String, String>) -> Result<String, String> {
+    match selected {
+        Ok(serial) => match devices
+            .iter()
+            .find(|d| d.serial == serial)
+            .and_then(state_problem)
+        {
+            Some(problem) => Err(problem),
+            None => Ok(serial),
+        },
+        Err(error) => {
+            let problems = state_problems(devices);
+            if problems.is_empty() || devices.iter().any(|d| d.state == "device") {
+                Err(error)
+            } else {
+                Err(format!("{error}\n{problems}"))
+            }
+        }
+    }
+}
+
+/// Explicación de cada dispositivo conectado que no está listo.
+fn state_problems(devices: &[DeviceInfo]) -> String {
+    devices
+        .iter()
+        .filter_map(state_problem)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn state_problem(device: &DeviceInfo) -> Option<String> {
+    let serial = &device.serial;
+    match device.state.as_str() {
+        "device" => None,
+        "unauthorized" => Some(format!(
+            "{serial} no autorizó a esta computadora: desbloqueá el teléfono, aceptá «Permitir \
+             depuración USB» y repetí el comando."
+        )),
+        "offline" => Some(format!(
+            "{serial} está conectado pero no responde (offline): reconectá el cable o reiniciá el \
+             emulador, y repetí el comando."
+        )),
+        state => Some(format!("{serial} no está listo (estado: {state}).")),
+    }
 }
 
 /// Fija el serial elegido reutilizando el binario del cliente `adb` recibido.
@@ -697,5 +803,115 @@ mod tests {
         assert!(output.contains("emulator-5556"), "output: {output}");
         assert!(!output.contains("P1"), "output: {output}");
         assert!(!output.contains("P2"), "output: {output}");
+    }
+
+    fn careful(list: &[DeviceInfo], answer: Option<&str>) -> (Result<String, String>, String) {
+        let mut output = Vec::new();
+        let mut input = std::io::Cursor::new(answer.unwrap_or_default().to_string());
+        let result = careful_from_io(list, answer.is_some(), &mut input, &mut output);
+        (result, String::from_utf8(output).expect("UTF-8"))
+    }
+
+    fn connected(serial: &str, state: &str, is_emulator: bool) -> DeviceInfo {
+        DeviceInfo {
+            serial: serial.to_string(),
+            state: state.to_string(),
+            model: None,
+            is_emulator,
+        }
+    }
+
+    #[test]
+    fn el_unico_emulador_se_elige_solo() {
+        let list = [connected("emulator-5554", "device", true)];
+        for answer in [None, Some("")] {
+            let (chosen, shown) = careful(&list, answer);
+            assert_eq!(chosen.as_deref(), Ok("emulator-5554"));
+            assert_eq!(shown, "", "no hay nada que preguntar");
+        }
+    }
+
+    #[test]
+    fn un_telefono_nunca_se_elige_solo() {
+        let list = [connected("R58M", "device", false)];
+        let (chosen, _) = careful(&list, None);
+        let error = chosen.expect_err("hay que elegirlo");
+        assert!(error.contains("--device R58M"), "{error}");
+        assert!(error.contains("nui emu"), "{error}");
+        // Con terminal pregunta aunque sea el único.
+        let (chosen, shown) = careful(&list, Some("1\n"));
+        assert_eq!(chosen.as_deref(), Ok("R58M"));
+        assert!(shown.contains("R58M"), "{shown}");
+    }
+
+    #[test]
+    fn varios_dispositivos_se_listan_sin_elegir() {
+        let list = [
+            connected("emulator-5554", "device", true),
+            connected("R58M", "device", false),
+        ];
+        let (chosen, _) = careful(&list, None);
+        let error = chosen.expect_err("ambiguo");
+        for expected in ["emulator-5554", "R58M", "--device <id>"] {
+            assert!(error.contains(expected), "{error}");
+        }
+        assert_eq!(careful(&list, Some("2\n")).0.as_deref(), Ok("R58M"));
+    }
+
+    #[test]
+    fn dos_emuladores_tambien_son_ambiguos() {
+        let list = [
+            connected("emulator-5554", "device", true),
+            connected("emulator-5556", "device", true),
+        ];
+        assert!(careful(&list, None).0.is_err());
+    }
+
+    #[test]
+    fn sin_dispositivos_se_dice_que_hacer() {
+        let error = careful(&[], None).0.expect_err("no hay");
+        for expected in ["nui emu", "nui pair", "nui dev"] {
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn se_explica_por_que_un_dispositivo_no_esta_listo() {
+        let list = [
+            connected("R58M", "unauthorized", false),
+            connected("emulator-5554", "offline", true),
+            connected("RARO", "recovery", false),
+        ];
+        let error = careful(&list, None).0.expect_err("ninguno está listo");
+        assert!(error.contains("Permitir depuración USB"), "{error}");
+        assert!(error.contains("offline"), "{error}");
+        assert!(error.contains("recovery"), "{error}");
+    }
+
+    #[test]
+    fn un_emulador_listo_se_usa_aunque_haya_otro_sin_autorizar() {
+        let list = [
+            connected("R58M", "unauthorized", false),
+            connected("emulator-5554", "device", true),
+        ];
+        assert_eq!(careful(&list, None).0.as_deref(), Ok("emulator-5554"));
+    }
+
+    #[test]
+    fn el_serial_pedido_se_revisa_antes_de_compilar() {
+        let list = [connected("R58M", "unauthorized", false)];
+        let error = check_state(&list, Ok("R58M".into())).expect_err("sin autorizar");
+        assert!(error.contains("no autorizó"), "{error}");
+        let ready = [connected("R58M", "device", false)];
+        assert_eq!(
+            check_state(&ready, Ok("R58M".into())).as_deref(),
+            Ok("R58M")
+        );
+        let error = check_state(&list, Err("base".into())).expect_err("ninguno");
+        assert!(
+            error.starts_with("base\n") && error.contains("no autorizó"),
+            "{error}"
+        );
+        assert_eq!(check_state(&ready, Err("base".into())), Err("base".into()));
     }
 }

@@ -7,8 +7,10 @@
 //! Este `main.rs` SOLO hace tres cosas:
 //!
 //! 1. Parsear `std::env::args()` en un [`Command`] tipado (función pura
-//!    [`parse`], 100 % cubierta por tests inline, sin tocar el entorno).
-//! 2. Despachar el comando ([`main`] → [`run_command`]).
+//!    [`parse`], 100 % cubierta por tests inline, sin tocar el entorno). La
+//!    sintaxis corta (`nui dev`, `nui run`, `nui build apk`…) la traduce antes
+//!    [`cli::interpret`].
+//! 2. Despachar el comando ([`main`] → [`commands::execute`] → [`run_command`]).
 //! 3. Traducir errores (`Result<_, String>`) a `error: …` + exit 1.
 //!
 //! Toda la lógica real vive en los módulos del crate (`env`, `adb`,
@@ -27,6 +29,9 @@ use std::time::Duration;
 
 mod adb;
 mod build;
+mod clean;
+mod cli;
+mod commands;
 mod deploy;
 mod desktop;
 mod dev;
@@ -34,15 +39,19 @@ mod doctor;
 mod env;
 #[cfg(target_os = "macos")]
 mod fs_events;
+mod help;
 #[cfg_attr(not(test), allow(dead_code))] // se cablea en la tanda 3b
 mod hot_reload;
 mod icons;
 mod metadata;
 mod new_project;
+mod output;
 mod pairing;
+mod preflight;
 mod project;
 mod project_path;
 mod qr;
+mod relink;
 mod scaffold;
 mod setup;
 mod signing;
@@ -250,11 +259,12 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     };
     let rest = &args[1..];
 
-    // Subcomandos eliminados: el contrato nuevo los reemplaza por `install`.
+    // `run` volvió con otro significado y lo resuelve `cli::interpret`; acá
+    // solo queda el nombre viejo que no volvió.
     if sub == "run" || sub == "run-mac" {
         return Err(format!(
             "el subcomando `{sub}` fue eliminado. Usá `nui install -android` / \
-             `nui install -mac`."
+             `nui install -mac`, o `nui run mac` / `nui run android` en debug."
         ));
     }
 
@@ -1009,10 +1019,12 @@ fn proyecto_y_args(
 // Help (español, con todos los subcomandos y ejemplos)
 // ============================================================================
 
-/// Texto de ayuda completo en español.
+/// Referencia completa de la sintaxis clásica (`nui help all`).
 fn help_text() -> String {
     String::from(
-        "nui — CLI de desarrollo del motor UI (Android/desktop)\n\
+        "nui — referencia completa de la sintaxis clásica\n\
+         \n\
+         \x20   La forma corta (`nui dev`, `nui run`, `nui build apk`…) está en `nui help`.\n\
          \n\
          USO\n\
          \x20   nui <subcomando> [opciones]\n\
@@ -1051,15 +1063,16 @@ fn help_text() -> String {
          \x20                                   su ruta, sin dispositivo ni instalación.\n\
          \x20                                   -mac compila, arma el .app y ejecuta la app; todo lo\n\
          \x20                                   que va tras `--` se pasa al programa.\n\
-         \x20                                   `run` y `run-mac` ya no existen.\n\
+         \x20                                   `nui run` hace lo mismo en debug. `run-mac` ya no existe.\n\
          \x20   logcat [demo|ruta] [--serial <S>]\n\
          \x20                                   Vuelca logcat filtrado (FATAL/AndroidRuntime/ANR/lib<lib_name>).\n\
          \x20   emu [--avd <nombre>]            Arranca un emulador y espera el boot (default: primer AVD).\n\
          \x20   dev (-mac | -android) [demo|ruta] [--release] [flags Android]\n\
-         \x20                                   Recompila y reinicia al guardar. Sin proyecto usa el CWD.\n\
+         \x20                                   Aplica los cambios al guardar. Sin proyecto usa el CWD.\n\
          \x20                                   -mac compila/empaqueta y ejecuta desde el .app; -android reutiliza\n\
          \x20                                   build/install/launch y el target elegido UNA vez.\n\
-         \x20                                   No hay hot reload: reiniciar pierde estado en memoria.\n\
+         \x20                                   Los cambios de `view!` y las imágenes se aplican sin reiniciar;\n\
+         \x20                                   otro código Rust recompila y vuelve a abrir la app.\n\
          \x20   nui new <nombre> [--name <paquete>] [--app-id <id>] [--engine <ruta>] [--ui <ruta>]\n\
          \x20                                   Crea <nombre> como proyecto Cargo independiente EN EL CWD\n\
          \x20                                   (scaffold Android hasCode=true + ActionModeNativeActivity,\n\
@@ -1173,12 +1186,22 @@ fn load_demo(spec: &str) -> Result<project::DemoProject, String> {
 /// La usan todos los comandos que operan sobre proyecto, tanto con posicional
 /// como con `--project`.
 fn resolve_project(spec: &str) -> Result<String, String> {
-    project_path::resolve_utf8(spec).map_err(|e| {
+    let root = project_path::resolve_utf8(spec).map_err(|e| {
         format!(
             "{e}\nHint: indicá --project <ruta> (relativa o absoluta) o un \
              [demo|ruta]; sin argumento se usa el CWD (`.`)."
         )
-    })
+    })?;
+    if !Path::new(&root).join("Cargo.toml").is_file() {
+        return Err(format!(
+            "no hay una aplicación en '{root}': falta Cargo.toml.\n\
+             Entrá en la carpeta de la app o indicá --project <ruta>. Para crear una: \
+             `nui new mi-app` o, en esta carpeta, `nui init`."
+        ));
+    }
+    preflight::rust()?;
+    preflight::engine(Path::new(&root))?;
+    Ok(root)
 }
 
 // ============================================================================
@@ -1186,11 +1209,16 @@ fn resolve_project(spec: &str) -> Result<String, String> {
 // ============================================================================
 
 /// `nui doctor [--project]`: diagnóstico estático; sale con 1 si hay checks
-/// bloqueantes. No ejecuta procesos.
+/// bloqueantes. No ejecuta Cargo, Gradle, ADB ni rustup.
 fn cmd_doctor(project: &str) -> Result<(), String> {
     let root = project_path::resolve(project)?;
-    let checks = doctor::diagnose(&root);
-    println!("{}", doctor::render(&checks));
+    println!("Herramientas\n");
+    let mut checks = preflight::environment(&env::detect_static());
+    println!("{}", doctor::render_checks(&checks));
+    println!("Proyecto\n");
+    let project = doctor::diagnose(&root);
+    println!("{}", doctor::render(&project));
+    checks.extend(project);
     if doctor::has_blocking(&checks) {
         exit(1);
     }
@@ -1330,6 +1358,7 @@ fn cmd_disconnect(env: &env::Env, addr: &str) -> Result<(), String> {
 /// `nui build [demo|ruta] [--release]`: sin spec usa `.` (CWD).
 fn cmd_build(env: &env::Env, demo: &str, release: bool) -> Result<(), String> {
     let spec = resolve_project(demo)?;
+    preflight::android_tools(env, Path::new(&spec))?;
     let project = load_demo(&spec)?;
     let outcome = build::build(&project, env, release)?;
     print_android_artifacts(&outcome);
@@ -1386,6 +1415,7 @@ fn cmd_install_android(
     target: &deploy::Target,
 ) -> Result<(), String> {
     let spec = resolve_project(project_spec)?;
+    preflight::android_tools(env, Path::new(&spec))?;
     let project = load_demo(&spec)?;
     if apk_only {
         let outcome = build::build(&project, env, release)?;
@@ -1481,6 +1511,8 @@ fn cmd_new(
         )
     })?;
     let dir = new_project_dir(&cwd, project)?;
+    #[cfg(unix)]
+    dev::install_interrupt_handler();
     let path = dir.to_str().ok_or_else(|| {
         format!(
             "la ruta destino '{}' no es UTF-8; no se puede generar el \
@@ -1496,31 +1528,7 @@ fn cmd_new(
         ui,
     };
     let created = new_project::create(&opts)?;
-    let dir_text = created.dir.to_str().ok_or_else(|| {
-        format!(
-            "la ruta creada '{}' no es UTF-8; no se puede mostrar un comando \
-             seguro.",
-            created.dir.display()
-        )
-    })?;
-    let manifest_text = created.cargo_manifest.to_str().ok_or_else(|| {
-        format!(
-            "la ruta '{}' no es UTF-8; no se puede mostrar un comando seguro.",
-            created.cargo_manifest.display()
-        )
-    })?;
-    println!("proyecto creado: {}", new_project::shell_quote(dir_text));
-    println!("  paquete Cargo: {}", created.name);
-    println!("  applicationId: {}", created.app_id);
-    println!("  lib_name: {}", created.lib_name);
-    println!(
-        "\nEscritorio: cargo run --manifest-path {}",
-        new_project::shell_quote(manifest_text)
-    );
-    println!(
-        "Android:    nui build {}",
-        new_project::shell_quote(dir_text)
-    );
+    commands::print_created(&created, Some(project));
     Ok(())
 }
 
@@ -1528,7 +1536,7 @@ fn cmd_new(
 fn run_command(command: Command) -> Result<(), String> {
     match command {
         Command::Help => {
-            println!("{}", help_text());
+            commands::print_help(None);
             Ok(())
         }
         // `doctor` es estático: NO detecta el entorno ni ejecuta procesos.
@@ -1610,6 +1618,9 @@ fn run_command(command: Command) -> Result<(), String> {
         } => {
             let target = target.to_target()?;
             let project = resolve_project(&project)?;
+            if platform == dev::DevPlatform::Android {
+                preflight::android_tools(&env::detect_static(), Path::new(&project))?;
+            }
             dev::run(platform, &project, release, watch_deps, &target)
         }
         // `new` es puramente filesystem: NO detecta el entorno Android.
@@ -1625,14 +1636,21 @@ fn run_command(command: Command) -> Result<(), String> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let command = match parse(&args) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("error: {e}");
-            exit(1);
-        }
+    let is_project = |name: &str| {
+        project_path::resolve(name).is_ok_and(|root| root.join("Cargo.toml").is_file())
     };
-    if let Err(e) = run_command(command) {
+    let context = cli::Context {
+        is_mac: env::is_mac(),
+        is_project: &is_project,
+    };
+    let result = cli::interpret(&args, &context).and_then(|request| {
+        output::set_verbose(request.verbose);
+        if let Some(notice) = &request.notice {
+            eprintln!("{notice}");
+        }
+        commands::execute(request.action)
+    });
+    if let Err(e) = result {
         eprintln!("error: {e}");
         exit(1);
     }

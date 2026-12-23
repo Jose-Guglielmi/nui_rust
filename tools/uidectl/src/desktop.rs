@@ -78,7 +78,12 @@ fn profile_name(release: bool) -> &'static str {
 fn build_executable(project: &CrateProject, release: bool) -> Result<PathBuf, String> {
     let args = cargo_build_args(project, release)?;
     let display = format!("cargo {}", args.join(" "));
-    println!("▶ {display}");
+    println!(
+        "▶ compilando {} ({})…",
+        project.package,
+        profile_name(release)
+    );
+    crate::output::detail(format!("  {display}"));
 
     let status = Command::new("cargo")
         .args(&args)
@@ -384,7 +389,7 @@ pub fn run(project: &CrateProject, release: bool, program_args: &[String]) -> Re
     let profile = profile_name(release);
     let launch = match bundle_macos(project, &executable, profile) {
         Ok(app) => {
-            println!("▶ app macOS: {}", app.display());
+            crate::output::detail(format!("▶ app macOS: {}", app.display()));
             let name = executable.file_name().ok_or_else(|| {
                 format!(
                     "no se pudo derivar el nombre del ejecutable de '{}'",
@@ -402,10 +407,9 @@ pub fn run(project: &CrateProject, release: bool, program_args: &[String]) -> Re
         }
     };
 
-    let status = Command::new(&launch)
-        .args(program_args)
-        .current_dir(&project.dir)
-        .status()
+    let mut app = Command::new(&launch);
+    app.args(program_args).current_dir(&project.dir);
+    let status = crate::dev::run_foreground(&mut app)
         .map_err(|e| format!("no se pudo ejecutar '{}': {e}", launch.display()))?;
 
     if !status.success() {

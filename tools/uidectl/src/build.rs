@@ -28,6 +28,17 @@ use std::time::{Instant, SystemTime};
 use crate::env::Env;
 use crate::project::DemoProject;
 
+/// Artefactos que se piden a Gradle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outputs {
+    /// APK y, en release, también el AAB: el comportamiento de `nui build`.
+    All,
+    /// Solo el APK.
+    Apk,
+    /// Solo el AAB release.
+    Aab,
+}
+
 /// Resultado de una compilación Android exitosa.
 pub struct BuildOutcome {
     /// Ruta absoluta del APK producido por Gradle.
@@ -62,6 +73,15 @@ fn gradle_tasks_for(release: bool) -> Vec<&'static str> {
     }
 }
 
+/// Tareas Gradle para los artefactos pedidos, sin generar otros.
+fn gradle_tasks_with(release: bool, outputs: Outputs) -> Vec<&'static str> {
+    match outputs {
+        Outputs::All => gradle_tasks_for(release),
+        Outputs::Apk => vec![gradle_task_for(release)],
+        Outputs::Aab => vec!["bundleRelease"],
+    }
+}
+
 /// Ruta convencional del Android App Bundle de AGP.
 fn aab_path(project: &DemoProject) -> PathBuf {
     project
@@ -71,16 +91,24 @@ fn aab_path(project: &DemoProject) -> PathBuf {
 
 /// Construye los argumentos Gradle sin ejecutar Gradle (también usado por
 /// tests para revisar el plan offline).
+#[cfg(test)]
 fn gradle_args_for(
     release: bool,
     gradle_daemon: bool,
     signing_properties: Option<&std::path::Path>,
     icon_arg: Option<&str>,
 ) -> Vec<String> {
-    let mut args = gradle_tasks_for(release)
-        .into_iter()
-        .map(str::to_string)
-        .collect::<Vec<_>>();
+    let tasks = gradle_tasks_for(release);
+    gradle_args_with(tasks, gradle_daemon, signing_properties, icon_arg)
+}
+
+fn gradle_args_with(
+    tasks: Vec<&'static str>,
+    gradle_daemon: bool,
+    signing_properties: Option<&std::path::Path>,
+    icon_arg: Option<&str>,
+) -> Vec<String> {
+    let mut args = tasks.into_iter().map(str::to_string).collect::<Vec<_>>();
     if !gradle_daemon {
         args.push("--no-daemon".to_string());
     }
@@ -257,9 +285,26 @@ pub fn build_with_daemon(
     release: bool,
     gradle_daemon: bool,
 ) -> Result<BuildOutcome, String> {
+    let (apk, aab) = build_outputs(project, env, release, gradle_daemon, Outputs::All)?;
+    Ok(BuildOutcome {
+        apk: apk.ok_or("Gradle terminó sin generar el APK.")?,
+        aab,
+        build_type: build_type_for(release).to_string(),
+    })
+}
+
+/// Compila y empaqueta solo los artefactos pedidos: `(APK, AAB)`.
+pub fn build_outputs(
+    project: &DemoProject,
+    env: &crate::env::Env,
+    release: bool,
+    gradle_daemon: bool,
+    outputs: Outputs,
+) -> Result<(Option<PathBuf>, Option<PathBuf>), String> {
     // 1) Validación de FUENTES/scaffold. El `.so` se valida después de
     // compilar, para permitir builds limpios sin artefactos previos.
     project.validate_scaffold()?;
+    crate::preflight::engine_java(&project.dir)?;
 
     // Icono opcional: se genera/reutiliza antes de Gradle y se pasa como
     // source set de recursos. Sin `[package.metadata.nui.icon]` no hay coste.
@@ -283,13 +328,14 @@ pub fn build_with_daemon(
     if !overrides.is_empty()
         && let Some((ndk_path, _)) = &env.ndk
     {
-        println!(
-            "⚠ NDK: se fija ANDROID_NDK_HOME={} (cargo-ndk podría elegir otro NDK)",
+        crate::output::detail(format!(
+            "  NDK: se fija ANDROID_NDK_HOME={} (cargo-ndk podría elegir otro)",
             ndk_path.display()
-        );
+        ));
     }
 
-    println!("▶ paso 1/2: {cargo_display}");
+    println!("▶ paso 1/2: compilando Rust para {}…", project.abi);
+    crate::output::detail(format!("  {cargo_display}"));
 
     let mut cargo_cmd = Command::new("cargo");
     cargo_cmd.args(&cargo_args);
@@ -352,18 +398,16 @@ pub fn build_with_daemon(
         None
     };
 
-    let gradle_args = gradle_args_for(
-        release,
+    let gradle_args = gradle_args_with(
+        gradle_tasks_with(release, outputs),
         gradle_daemon,
         signing_properties.as_ref().map(|file| file.path()),
         icon_arg.as_deref(),
     );
     let gradle_display = format!("./gradlew {}", gradle_args.join(" "));
 
-    println!(
-        "ℹ la primera corrida de Gradle puede tardar (descarga del wrapper/dist); no es un error."
-    );
-    println!("▶ paso 2/2: {gradle_display}");
+    println!("▶ paso 2/2: empaquetando con Gradle (la primera vez descarga componentes y tarda)…");
+    crate::output::detail(format!("  {gradle_display}"));
 
     let mut gradle_cmd = Command::new("./gradlew");
     gradle_cmd.args(&gradle_args).current_dir(&android_dir);
@@ -374,6 +418,14 @@ pub fn build_with_daemon(
         .env_remove("NUI_KEY_PASSWORD");
     if let Some(java_home) = &env.java_home {
         gradle_cmd.env("JAVA_HOME", java_home);
+    }
+    // Gradle solo conoce el SDK por entorno o `local.properties`; `nui` también
+    // lo encuentra en su ubicación habitual.
+    if let Some(sdk) = &env.sdk
+        && std::env::var_os("ANDROID_HOME").is_none()
+        && std::env::var_os("ANDROID_SDK_ROOT").is_none()
+    {
+        gradle_cmd.env("ANDROID_HOME", sdk);
     }
 
     let gradle_started = Instant::now();
@@ -396,8 +448,11 @@ pub fn build_with_daemon(
     // Verificación final del APK: debug usa `app-debug.apk` y release exige
     // `app-release.apk` (firmado). Un release sin firmar es un error.
     // ------------------------------------------------------------------
-    let apk = apk_path_for(project, &build_type)?;
-    let aab = if release {
+    let apk = match outputs {
+        Outputs::Aab => None,
+        Outputs::All | Outputs::Apk => Some(apk_path_for(project, &build_type)?),
+    };
+    let aab = if release && outputs != Outputs::Apk {
         let path = aab_path(project);
         if !path.is_file() {
             return Err(format!(
@@ -411,11 +466,7 @@ pub fn build_with_daemon(
         None
     };
 
-    Ok(BuildOutcome {
-        apk,
-        aab,
-        build_type,
-    })
+    Ok((apk, aab))
 }
 
 /// Aviso para proyectos Android ya generados sin el hook de iconos.

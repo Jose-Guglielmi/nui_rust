@@ -1,20 +1,143 @@
 # nui
 
-CLI de desarrollo del motor UI. El binario público es `nui`; el paquete Cargo y
-el directorio del crate siguen siendo `uidectl`. Mantiene los demos por nombre
-y acepta consumidores externos indicados por ruta.
-
-## Instalación del comando
-
-Desde este checkout:
+Herramienta de desarrollo de aplicaciones NUI. El comando es `nui`; el paquete
+Cargo y la carpeta del crate se llaman `uidectl`.
 
 ```bash
-cargo install --path /ruta/repo/tools/uidectl --bin nui --locked --offline
+nui new mi-app
+cd mi-app
+nui dev
+```
+
+## Instalar
+
+Desde la raíz del repositorio, una sola vez:
+
+```bash
+cargo install --path tools/uidectl --bin nui --locked
 command -v nui
 ```
 
-No se copian ni enlazan binarios a mano, no se usa `--force` ni `sudo`. Si
-`command -v nui` no lo encuentra, agregá `~/.cargo/bin` al `PATH`.
+Si `command -v nui` no lo encuentra, agregá `~/.cargo/bin` al `PATH`. Volvé a
+ejecutar el mismo `cargo install` después de actualizar el motor: la CLI y el
+motor tienen que ser de la misma versión.
+
+## Comandos
+
+| Comando | Qué hace |
+|---|---|
+| `nui new <nombre>` | Crea una app en una carpeta nueva. |
+| `nui init` | Crea la app en la carpeta actual. `nui create .` es lo mismo. |
+| `nui doctor` | Dice qué está listo y qué falta. |
+| `nui dev [mac\|android]` | Abre la app y aplica los cambios al guardar. |
+| `nui run [mac\|android]` | Compila y abre la app una vez, sin recarga. |
+| `nui devices` | Muestra los dispositivos Android. |
+| `nui build apk\|aab\|mac` | Genera un solo archivo y dice dónde quedó. |
+| `nui install mac\|android` | Como `run`, en release. |
+| `nui clean` | Borra compilaciones y recupera espacio. |
+| `nui sync android\|engine` | Actualiza una app anterior o corrige las rutas del motor. |
+| `nui setup`, `emu`, `pair`, `logcat` | Herramientas Android, emulador, Wi-Fi y registros. |
+
+`nui help <comando>` explica cada uno. `--verbose` agrega rutas y comandos
+completos. `nui help all` muestra la sintaxis clásica, que sigue funcionando.
+
+### Desarrollar
+
+`nui dev` sin nada más abre la ventana de escritorio en macOS y no usa ADB. En
+otros sistemas el escritorio todavía no está verificado: el comando lo dice y
+sugiere `nui dev android` o `cargo run`.
+
+`nui dev android` elige el dispositivo así:
+
+| Situación | Resultado |
+|---|---|
+| Un emulador y nada más | Lo usa. |
+| Varios dispositivos | Muestra la lista y pregunta. Sin terminal, termina con la lista. |
+| Un teléfono | Pregunta. Sin terminal, pide `--device <id>`. |
+| Sin autorizar u `offline` | Explica qué hacer en el dispositivo. |
+| Ninguno | Sugiere `nui emu`, `nui pair` o `nui dev`. |
+
+`--device <id>` (o `--serial <id>`) elige uno. `nui run android` sigue las
+mismas reglas.
+
+Los cambios dentro de `view!` se ven sin reiniciar la app y conservan el estado.
+Un error de sintaxis muestra el archivo y la línea, y la app sigue abierta. Un
+cambio de lógica Rust recompila y vuelve a abrir la app: sobreviven los campos
+enlazados y lo registrado con `ui::hot::keep`, como el contador de la plantilla.
+El resto del estado en memoria empieza de cero.
+
+### Generar archivos
+
+```bash
+nui build apk             # android/app/build/outputs/apk/debug/app-debug.apk
+nui build apk --release   # firmado para distribuir
+nui build aab             # para la tienda; siempre release
+nui build mac --release   # target/release/<app>.app
+```
+
+Al terminar muestra la ruta, el tamaño, el perfil, la firma y la duración. Cada
+comando genera solo lo pedido.
+
+Para firmar Android en release hace falta una clave. Si no configuraste una,
+`nui` pregunta antes de crear una local en `~/.nui`; sin terminal hay que
+autorizarlo con `--create-key`. Ver [Firma Android](#firma-android).
+
+### Limpiar
+
+```bash
+nui clean --dry-run   # muestra carpetas, tamaños y qué se conserva
+nui clean             # muestra lo mismo y pregunta
+nui clean --yes       # para guiones, sin preguntar
+```
+
+Borra solo lo que reconoce como salida intermedia de Cargo, Gradle o `nui`
+dentro del proyecto. Conserva el código, `Cargo.lock`, `assets/`, claves,
+certificados, bases de datos, el estado de `nui dev` y los archivos release
+terminados (ejecutable, `.app`, APK y AAB). No sigue enlaces simbólicos. Omite,
+y explica por qué, una carpeta de compilación externa, compartida por varios
+paquetes o en uso por una compilación o una app abierta. El motor no se toca.
+
+### Mover o compartir una app
+
+La app apunta al motor con rutas relativas cuando comparten una carpeta de
+trabajo. Si movés o copiás esa carpeta entera, todo sigue funcionando. Si movés
+solo una de las dos, o clonás la app en otra computadora, los comandos avisan que
+no encuentran el motor. Se corrige así:
+
+```bash
+nui sync engine                              # muestra los cambios
+nui sync engine --apply                      # usa el motor de esta `nui`
+nui sync engine --engine ../nui_rust/engine --apply
+```
+
+Cambia solo las rutas de `Cargo.toml` y `build.gradle.kts`. Quien recibe la app
+necesita Rust, el repositorio del motor y la CLI instalada desde él. No subas
+`target/` ni `android/app/build/`: el `.gitignore` generado ya los excluye.
+
+### Problemas frecuentes
+
+| Mensaje | Qué hacer |
+|---|---|
+| no se encontró `cargo` | Instalá Rust desde rustup.rs y abrí otra terminal. |
+| falta instalar herramientas para compilar Android | `nui setup`. El escritorio no las necesita. |
+| no se encuentra el motor NUI | `nui sync engine --apply`. |
+| no autorizó a esta computadora | Desbloqueá el teléfono y aceptá la depuración USB. |
+| Falta una clave para firmar | Configurá la tuya o repetí con `--create-key`. |
+| no sirve como nombre de paquete | Agregá `--name <nombre>`. |
+
+### Límites actuales
+
+- El escritorio de `nui` está verificado solo en macOS.
+- La app necesita el código fuente del motor en disco: todavía no se publica como
+  paquete ni se descarga solo.
+- `nui build apk` compila para `arm64-v8a`.
+- La primera compilación tarda varios minutos en una computadora lenta y ocupa
+  más de 1 GB en `target/`.
+
+# Referencia avanzada
+
+El resto del documento describe la sintaxis clásica (`-mac`, `-android`), que no
+cambió, y los detalles internos.
 
 ## Identificación de un proyecto
 
@@ -62,6 +185,8 @@ todo de forma estática leyendo `Cargo.toml`, el manifest y Gradle.
 `nui doctor [--project <ruta>]` solo lee archivos: no ejecuta Cargo, Gradle,
 ADB, rustup, red ni otros procesos. Revisa:
 
+- herramientas del equipo (Cargo, SDK, NDK, JDK, `cargo-ndk`): lo que falta de
+  Android es un aviso, porque el escritorio no lo necesita,
 - estructura Cargo (paquete, `[lib]` cdylib, `edition`, workspace propio),
 - dependencia `engine` (y `ui`) por path, y `engine/android/java`,
 - manifest: `hasCode`, actividad, `android.app.lib_name`, tema y launcher, y
@@ -71,6 +196,7 @@ ADB, rustup, red ni otros procesos. Revisa:
 
 Cada check se clasifica como `OK`, `warning`, `BLOQUEANTE`, `legacy migrable` o
 `personalizado`. Solo los bloqueantes hacen que el comando salga con código 1.
+Una app sin carpeta `android/` es solo de escritorio y no se bloquea por eso.
 
 ### Check `manifest launchMode`
 
@@ -132,6 +258,20 @@ El marcador `.nui/scaffold.toml` es mínimo (`version`, `platforms`). Su ausenci
 se trata como legacy migrable, no como algo irreversible. No se usan hashes
 completos como único criterio: `sync` reconoce transformaciones estructurales y
 versiones.
+
+## `nui sync engine`
+
+```bash
+nui sync engine                                   # plan, no escribe
+nui sync engine --check                           # exit 2 si hay cambios
+nui sync engine [--engine <ruta>] [--ui <ruta>] --apply
+```
+
+Corrige las rutas `engine` y `ui` de `Cargo.toml` y el `java.srcDir` de
+`android/app/build.gradle.kts`. Sin rutas conserva el motor actual si existe y, si
+no, usa el de esta `nui`. Con solo `--engine`, `ui` es su carpeta hermana. No
+reemplaza dependencias que no sean rutas: informa el conflicto y sale con 3. Lo
+demás de los archivos queda igual.
 
 ## Iconos de app
 
@@ -282,7 +422,9 @@ xcrun stapler staple "target/release/mi-app.app"
 
 ## Selección de dispositivo
 
-`install -android` y `dev -android` comparten el selector de target:
+`install -android` y `dev -android` comparten el selector de target. La forma
+corta (`dev android`, `run android`) usa el mismo, salvo que nunca elige sola un
+teléfono.
 
 - Solo son candidatos los dispositivos con `state=device` para selección
   automática/física/emulador.
@@ -316,7 +458,12 @@ cd ~/proyectos
 nui new mi-app
 nui new "mi app" --name mi-app --app-id com.ejemplo.miapp
 cd /otra/carpeta && nui new mi-app --engine /ruta/engine --ui /ruta/ui
+mkdir otra-app && cd otra-app && nui init
 ```
+
+`nui init` acepta las mismas opciones y escribe en la carpeta actual. Conserva un
+`README.md` o un `.gitignore` que ya estén; con cualquier otro choque, o si `src/`
+o `android/` tienen contenido, lista los conflictos y no escribe nada.
 
 `nui new <nombre>` crea `<CWD>/<nombre>`: el posicional es UN nombre de
 proyecto, no una ruta. Genera un crate Cargo independiente (con `[workspace]`
@@ -362,9 +509,13 @@ checkout compile-time.
   rutas compile-time del `engine` y `ui` del repo; si moviste el binario, la
   CLI lo informa y sugiere las flags. El `--engine` elegido debe incluir
   `android/java` con la clase `ActionModeNativeActivity`.
-- Las dependencias se escriben como rutas **absolutas canonicalizadas** y se
-  valida su `[package] name` con lectura de `Cargo.toml` (sin ejecutar Cargo).
-  Si movés la biblioteca, editá esas rutas o creá otro proyecto con `nui new`.
+- Las dependencias se escriben como rutas **relativas** si la app y el motor
+  comparten una carpeta más específica que la raíz o la carpeta de usuarios, y
+  absolutas si no. Se valida su `[package] name` con lectura de `Cargo.toml` (sin
+  ejecutar Cargo). Si algo se mueve, `nui sync engine --apply` las corrige.
+- `Cargo.lock` se genera con las versiones del `Cargo.lock` del motor, para que la
+  primera compilación use dependencias ya probadas. Cargo agrega los paquetes
+  locales y quita los que la app no usa.
 - `nui new` **no** instala SDK/NDK/JDK ni ejecuta Cargo/Gradle. Para compilar el
   scaffold Android hace falta el entorno preparado (`nui doctor` ayuda a
   diagnosticarlo; `nui setup` puede instalar lo que falte).
@@ -374,9 +525,9 @@ checkout compile-time.
 - Los tests de uidectl no dependen de un demo concreto: los fixtures de parseo
   son sintéticos y los que leen el workspace usan `demo18` (`demo9`
   fue eliminada).
-- Las rutas se rechazan si no son UTF-8. La salida de `new` y los comandos del
-  README generado citan las rutas con quoting POSIX (macOS/Linux); no están
-  pensados para `cmd.exe` de Windows.
+- Las rutas se rechazan si no son UTF-8. La salida de `new` cita el nombre de la
+  carpeta con quoting POSIX solo si hace falta (macOS/Linux; no está pensada para
+  `cmd.exe` de Windows). El README generado no incluye rutas de esta computadora.
 - La validación de symlinks y la limpieza son best-effort con `std`: no cierran
   atómicamente una carrera TOCTOU si un tercero modifica la jerarquía entre la
   comprobación y la syscall.
@@ -400,8 +551,7 @@ imprime su ruta, sin requerir dispositivo ni instalar. `-mac` compila con
 desde `Contents/MacOS` con `cwd` en el crate y pasa al programa todo lo que va
 tras `--` (sin shell). No exige scaffold Android y solo está disponible en
 macOS. `--serial`/`--emulator`/`--device` solo valen con `-android`.
-`nui run` y `nui run-mac` ya no existen: usá `nui install -android` o
-`nui install -mac`.
+`nui run [mac|android]` hace lo mismo en debug. `nui run-mac` ya no existe.
 
 `nui build -mac [demo|ruta] [--release]` hace la compilación y el bundle sin
 ejecutar la app; imprime la ruta del `.app`.
@@ -427,8 +577,10 @@ automáticamente al build Gradle completo. Si falla la compilación de Rust no
 se repite con Gradle, que ejecutaría el mismo comando: se muestra el error y la
 app sigue abierta.
 
-- Plataforma obligatoria y exacta: `-mac`/`--mac` o `-android`/`--android`.
-  El proyecto es opcional y usa el CWD (`.`) si se omite.
+- La forma clásica lleva la plataforma con guion: `-mac`/`--mac` o
+  `-android`/`--android`. El proyecto es opcional y usa el CWD (`.`) si se omite.
+- Ctrl+C, o terminar solo el proceso `nui`, cierra la app de escritorio y borra el
+  estado temporal.
 - Vigilancia de archivos: en macOS el sistema avisa de cada cambio (FSEvents,
   con una comparación de respaldo cada 3 s); en el resto se comparan los
   metadatos cada 250 ms. Solo se releen los archivos cuyos metadatos cambiaron.
