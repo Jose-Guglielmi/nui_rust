@@ -1,0 +1,37 @@
+{
+  "references/interface.md": {
+    "ui-view/src/ir.rs": "9f897f888dd86fdafa3919f6ece415e3cbffa8efbd4b44fae6304465b6ec92f7",
+    "ui/src/theme.rs": "f783d54568624d250cc7513d0b8e0bcceb8d99446baaaabfd468df02ebc60ca2",
+    "ui/src/image.rs": "6973757ce72f4241cfc2ad30957cf9b30174bf5729cb293705427649f5aed071"
+  },
+  "references/state.md": {
+    "engine/src/state/computed.rs": "d6ffd4a7799127af03fc8c60d730e60cc9e3dbf4043d6117fc2c367bbf62b599",
+    "engine/src/state/store.rs": "75d5d66560d1d529873179e6aa31474d723fceb20797fde5b4a776948892d23b",
+    "ui/src/list.rs": "94fd131a5c433d80c01efe5b4e650a394644639403ee48b03ac7363e3781c401",
+    "ui/src/lib.rs": "4a7065956b75d833c3dd9292da197b1bf5f1982c1ebf63dbfc0354853fec6078"
+  },
+  "references/navigation.md": {
+    "ui/src/nav.rs": "b381146d4fa8f7d1827489fc38926253c51d8e2f4668b3f893ee5cc345ca7e02"
+  },
+  "references/forms.md": {
+    "ui/src/focus.rs": "286c3d277d5736b2a785cb57012b7cec1ae167c3d478f47caaab8e9876f0a5cd"
+  },
+  "references/async.md": {
+    "engine/src/state/resource.rs": "fca76e67ab96cd310dc20221309a342c78a04d40215c7b515670b65dca6624a8",
+    "engine/src/state/task.rs": "63b8ba21701fdee5545f2a8139a72af1baf181b6c346e24c1ed6dc04d31369e2"
+  },
+  "references/persistence.md": {
+    "engine/src/state/persistence.rs": "8b79f62af20f96a8a660e2e292125d9e590b8e483a3a027684ab2b33f5a511ca",
+    "ui/src/restore.rs": "5bcd6ea68cc778ce2d4ee269fe2ec7b7cd624bcb8cbcdf3413a59c5acc1f06b4"
+  },
+  "references/project-structure.md": {
+    "ui/src/app.rs": "79f1c76cb21ab1f1cfc5e4a2a0092bffe2513e2c6f24083b368d998b7a977995"
+  },
+  "references/cli.md": {
+    "tools/uidectl/src/main.rs": "3725b5cf8238a988de23f35c1a4bec468f360b01b77c2557fecca7d84f43f099"
+  },
+  "references/platforms.md": {
+    "tools/uidectl/src/setup.rs": "ebd4457bcc6054a8f55f0c0e0e2e8ced8d126dd0bafaa53ea6623b6ea3329438",
+    "tools/uidectl/src/env.rs": "d7eb84ec7ed9417bb72d3d65b0b79fda7206e9337bafe925c68bb4f8e3b7fbfd"
+  }
+}

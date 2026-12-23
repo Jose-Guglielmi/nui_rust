@@ -6,17 +6,53 @@ Una aplicación puede declarar un formulario con `view!`, enlazar cada campo a u
 
 **Estado del proyecto** · En desarrollo activo. La API puede cambiar entre revisiones. Las pruebas se concentran en macOS y en el emulador Android 14 (API 34). La compatibilidad con otros dispositivos, teclados y controladores gráficos necesita validación adicional.
 
-[Primer ejemplo](#primer-ejemplo) · [Crear una app](#crear-una-app) · [Hot reload](#hot-reload) · [Android](#android) · [Arquitectura](#arquitectura) · [Pruebas](#pruebas)
+[Instalación con un agente de IA](#instalación-con-un-agente-de-ia) · [Instalación manual](#instalación-manual) · [Primer ejemplo](#primer-ejemplo) · [Crear una app](#crear-una-app) · [Hot reload](#hot-reload) · [Android](#android) · [Arquitectura](#arquitectura) · [Pruebas](#pruebas)
 
-## Primer ejemplo
+## Instalación con un agente de IA
 
-Necesitás Git, una versión estable reciente de Rust con soporte para la edición 2024, Cargo y las herramientas de compilación de tu plataforma. En macOS instalá las herramientas de línea de comandos de Xcode. La primera compilación descarga las dependencias indicadas en `Cargo.lock`.
+Copiá este mensaje en Claude Code, Codex o tu agente de programación preferido:
 
-Desde una terminal con acceso a una sesión gráfica, ejecutá lo siguiente.
+```text
+Instalá NUI en esta computadora siguiendo la guía INSTALL.md de
+https://github.com/Jose-Guglielmi/nui_rust
+Mostrame qué falta y qué vas a instalar antes de hacerlo.
+Al terminar, creá una app de prueba llamada mi-app, comprobá que abre
+y explicame cómo usarla.
+```
+
+El agente revisa la computadora, te muestra un plan y espera tu permiso. Reutiliza lo que ya tengas. Para apps de Android agregá «con soporte para Android» al mensaje; las licencias de Google las aceptás vos.
+
+Después podés pedirle, en la carpeta de tu app: «agregá una pantalla de clientes» o «no me funciona el hot reload». La [skill de NUI](skills/nui/SKILL.md) le enseña a programar con las APIs de este repositorio.
+
+## Instalación manual
+
+Necesitás Git, el compilador de tu sistema y Rust 1.90 o posterior ([rustup.rs](https://rustup.rs)).
 
 ```bash
 git clone https://github.com/Jose-Guglielmi/nui_rust.git
 cd nui_rust
+cargo install --path tools/uidectl --bin nui --locked
+cd ..
+nui new mi-app
+cd mi-app
+cargo run
+```
+
+| Sistema | Antes de empezar | Estado |
+|---|---|---|
+| macOS, Apple Silicon | `xcode-select --install` | Probado |
+| macOS, Intel | `xcode-select --install` | Sin probar en un equipo real |
+| Windows | Visual Studio Build Tools, con C++ | Sin probar en un equipo real |
+| Linux | Compilador, fontconfig, Vulkan y X11 o Wayland ([paquetes](INSTALL.md#si-lo-hacés-a-mano)) | Sin probar en un equipo real |
+| Android | JDK 17, SDK 35, NDK 27.2 | Probado en emulador, desde macOS |
+
+[Guía de instalación](INSTALL.md) · [Plataformas](skills/nui/references/platforms.md) · [Guía de desarrollo](docs/guia-apps/README.md) · [Ejemplos](skills/nui/examples) · [Comandos de nui](tools/uidectl/README.md) · [Android](ANDROID.md)
+
+## Primer ejemplo
+
+Los ejemplos del repositorio se abren sin instalar `nui`. Desde la carpeta `nui_rust`, en una terminal con acceso a una sesión gráfica:
+
+```bash
 cargo run --locked -p ui --example app_basica
 ```
 
@@ -31,18 +67,26 @@ Se abre una ventana con una tarjeta, un texto y un botón. Al pulsar **Cambiar**
 
 ## Crear una app
 
-Instalá la herramienta de desarrollo desde la raíz del repositorio. El paquete de Cargo se llama `uidectl` y el ejecutable instalado se llama `nui`.
+Con `nui` [instalado](#instalación-manual), en la carpeta donde guardás tus proyectos:
 
 ```bash
-cargo install --path tools/uidectl --bin nui --locked
-cd ..
 nui new mi-app
 cd mi-app
-nui doctor
-cargo run
+nui dev
 ```
 
-El ejemplo asume que la carpeta del motor se llama `nui_rust`. La app se crea en una carpeta hermana, con su propio workspace de Cargo. Si movés el motor, revisá las rutas de las dependencias y del código Java en el proyecto generado. Si actualizás el motor, volvé a instalar la CLI desde ese mismo checkout.
+Se abre una ventana con un contador. Editá `src/ui.rs`, guardá y el cambio aparece sin cerrar la app ni perder el valor del contador. La primera vez tarda más porque compila las dependencias. `nui new` no descarga ni instala nada.
+
+| Para | Comando |
+|---|---|
+| Trabajar con recarga en esta computadora | `nui dev` |
+| Trabajar con recarga en Android | `nui dev android` |
+| Abrir la app sin recarga | `nui run` |
+| Generar un APK o una app de macOS | `nui build apk` · `nui build mac` |
+| Recuperar espacio en disco | `nui clean --dry-run` y después `nui clean` |
+| Revisar qué falta instalar | `nui doctor` |
+
+`nui help` muestra todos los comandos y `nui help dev` explica uno. La [referencia de nui](tools/uidectl/README.md) cubre las opciones avanzadas, cómo usar el motor desde otra carpeta y cómo compartir un proyecto. Si actualizás el motor, volvé a instalar la CLI desde ese mismo checkout.
 
 | Archivo generado | Responsabilidad |
 |---|---|
@@ -54,7 +98,7 @@ El ejemplo asume que la carpeta del motor se llama `nui_rust`. La app se crea en
 
 ### Una pantalla reactiva
 
-La plantilla inicial usa constructores imperativos. Para probar la sintaxis declarativa, reemplazá el contenido de **`src/ui.rs` de la app generada** con este ejemplo. Conservá los puntos de entrada de escritorio y Android.
+La app generada usa la misma forma que este ejemplo mínimo. Podés probarlo reemplazando el contenido de **`src/ui.rs`**.
 
 ```rust
 use engine::state::Signal;
@@ -101,16 +145,16 @@ pub fn demo_config() -> engine::EngineConfig {
 
 Al montar la pantalla, `Column` organiza los controles. `bind` mantiene el texto conectado a la señal. `action` llama a un método del modelo cuando se pulsa el botón. La señal notifica el cambio y la vista actualiza el control ya montado.
 
-Las claves permiten identificar controles entre reconstrucciones. En una lista de pedidos, usá el ID estable del pedido como clave de fila. Un índice cambia al insertar un elemento al principio y puede asociar el borrador a otra fila. Para componentes repetidos montados a mano, consultá [identidad de instancias](ui/README.md#identidad-de-instancias).
+Las claves permiten identificar controles entre reconstrucciones. En una lista de pedidos, la clave de cada fila sale del pedido, nunca de su posición. Si la fila muestra datos que cambian, incluí esos datos en la clave ([listas](skills/nui/references/state.md#listas)). Un índice cambia al insertar un elemento al principio y puede asociar el borrador a otra fila. Para componentes repetidos montados a mano, consultá [identidad de instancias](ui/README.md#identidad-de-instancias).
 
 ## Hot reload
 
-Desde el directorio de la app, cerrá la ejecución anterior y elegí una plataforma.
+Desde el directorio de la app:
 
 ```bash
-nui dev -mac
+nui dev
 # O bien, con un emulador Android iniciado
-nui dev -android
+nui dev android
 ```
 
 Probá cambiar `gap: 12` por `gap: 24` en el ejemplo y guardá el archivo. La consola indica si pudo actualizar la vista o si necesita recompilar.
@@ -170,17 +214,17 @@ Prepará el entorno con Android SDK, NDK, JDK, ADB y `cargo-ndk`. Desde la app g
 ```bash
 rustup target add aarch64-linux-android x86_64-linux-android
 nui doctor
-nui devices
-nui build
+nui build apk
 ```
 
-Para instalar y ejecutar en un emulador, usá su identificador real.
+`nui setup` instala lo que falte y pregunta antes de cada paso. `nui emu` arranca un emulador. Con un solo emulador abierto, `nui dev android` lo usa directamente. Con varios dispositivos muestra la lista, y nunca instala en un teléfono sin que lo elijas:
 
 ```bash
-nui dev -android --serial emulator-5554
+nui devices
+nui dev android --device emulator-5554
 ```
 
-`nui build` genera el APK sin instalarlo. `nui install -android` compila, instala y abre la app. Para revisar un proyecto generado con una versión anterior, ejecutá `nui sync android --check` antes de aplicar cambios. Mantené el código Java y el motor Rust en versiones compatibles.
+`nui build apk` genera el APK sin instalarlo. `nui run android` compila, instala y abre la app. Para revisar un proyecto generado con una versión anterior, ejecutá `nui sync android --check` antes de aplicar cambios. Mantené el código Java y el motor Rust en versiones compatibles.
 
 Guías de referencia · [Android](ANDROID.md) · [Puente de entrada de texto](engine/android/README.md) · [Fork de winit](vendor/README.md).
 
@@ -219,11 +263,17 @@ Las pruebas de ventana, notificaciones de archivos y dispositivos dependen de lo
 
 ### Problemas frecuentes
 
-- **La terminal no encuentra `nui`.** Revisá que el directorio de binarios de Cargo esté en el `PATH`.
-- **Falta el proyecto Android.** Ejecutá la CLI en la carpeta que contiene `Cargo.toml` y `android/app/build.gradle.kts`. Un crate de Rust creado a mano puede carecer de esa estructura.
-- **Hay varios dispositivos conectados.** Seleccioná uno con `--serial` para que la app se instale en el destino correcto.
-- **La aplicación recompila en cada edición.** Probá un cambio literal dentro de `view!` y revisá el motivo que imprime la CLI. La plantilla imperativa inicial requiere recompilar para muchos cambios.
-- **Un ejemplo antiguo ya no compila.** Verificá que la CLI, las dependencias locales y el código Java correspondan a la misma revisión.
+| Problema | Solución |
+|---|---|
+| La terminal no encuentra `nui` o `cargo` | Abrí una terminal nueva. Si sigue, revisá que `~/.cargo/bin` esté en el `PATH`. |
+| No sé qué falta instalar | `python3 skills/nui/scripts/doctor.py`, desde la carpeta del motor. |
+| La app no encuentra el motor después de mover una carpeta | Corregí las rutas de `engine` y `ui` en `Cargo.toml` y la de `java.srcDir` en `android/app/build.gradle.kts`. |
+| Falta el proyecto Android | Ejecutá la CLI en la carpeta que contiene `Cargo.toml` y `android/`. |
+| Hay varios dispositivos conectados | Elegí uno con `--serial`. |
+| La aplicación recompila en cada edición | Es normal fuera de `view!`. La consola muestra el motivo. |
+| Un ejemplo antiguo ya no compila | La CLI, las dependencias y el código Java tienen que ser de la misma revisión. |
+
+Más casos en [Problemas frecuentes de la skill](skills/nui/references/troubleshooting.md).
 
 ## Licencias
 
