@@ -9474,7 +9474,10 @@ mod tests {
         };
         contained.run("touch", |_| panic!("callback roto"));
         assert!(contained.app.quarantined);
-        assert!(!destroyed.get(), "todavía hay que esperar a Destroy");
+        assert!(
+            !contained.destroyed.get(),
+            "todavía hay que esperar a Destroy"
+        );
         let rebound = runtime.bind_current_thread();
         assert!(
             rebound.is_ok(),

@@ -227,4 +227,4 @@ Las pruebas de ventana, notificaciones de archivos y dispositivos dependen de lo
 
 ## Licencias
 
-Este repositorio todavía no declara una licencia general para el código propio de NUI. Los componentes de terceros conservan sus licencias y atribuciones. La copia de winit para Android incluye su [licencia Apache 2.0](vendor/winit-android/LICENSE).
+Este repositorio todavía no declara una licencia general para el código propio de NUI. La herramienta [nui-app-icons](tools/nui-app-icons/Cargo.toml) declara `MIT OR Apache-2.0` para ese paquete. Los componentes de terceros conservan sus licencias y atribuciones. La copia de winit para Android incluye su [licencia Apache 2.0](vendor/winit-android/LICENSE).

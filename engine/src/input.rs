@@ -70,8 +70,7 @@
 //!   distintos — un timeline horizontal dentro de una app vertical scrollea
 //!   la APP con la rueda vertical). `LineDelta` y>0 = scroll hacia arriba (el
 //!   offset DISMINUYE); `PixelDelta` va en px físicos y se pasa a lógicos.
-//!   **CAMBIO DE CONTRATO:** reemplaza el "sin cascada" de la v1 (ver
-//!   `docs/phase-01/1e-scroll-architecture.md` §5). El PAN táctil conserva
+//!   El encadenamiento solo se aplica a la rueda. El pan táctil conserva
 //!   su routing por eje SIN chaining: mantiene el latch por gesto y no
 //!   traspasa el remanente a un ancestro a mitad del pan.
 //! * **Fling táctil v1** — un `Touch::Ended` de un PAN con muestras recientes
@@ -3000,8 +2999,7 @@ impl InputState {
     /// timeline horizontal dentro de una app vertical). Un eje sin ningún
     /// contenedor que pueda consumirlo se descarta, sin bloquear al otro.
     ///
-    /// **CAMBIO DE CONTRATO:** reemplaza el "sin cascada" de la v1 (ver
-    /// `docs/phase-01/1e-scroll-architecture.md` §5). El pan táctil conserva
+    /// El encadenamiento solo se aplica a la rueda. El pan táctil conserva
     /// su latch por gesto y NO encadena.
     ///
     /// * `LineDelta(x, y)`: y>0 = scroll hacia ARRIBA (el contenido baja, el

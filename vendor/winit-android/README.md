@@ -35,7 +35,7 @@ another library.
 
 ## CONTRIBUTING
 
-For contributing guidelines see [CONTRIBUTING.md](./CONTRIBUTING.md).
+For contributing guidelines see [upstream winit](https://github.com/rust-windowing/winit#contributing).
 
 ## MSRV Policy
 

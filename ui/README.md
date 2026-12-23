@@ -112,7 +112,11 @@ ui = { path = "../ui", features = ["a11y-android"] }
 El runtime de hot reload de `ui` en debug no debe requerir la feature `parse`
 ni depender de las dev-dependencies que la habilitan para los tests. Para
 verificar la configuración sin features de test y una app consumidora
-independiente (en debug y release), ejecutá desde cualquier directorio:
+independiente (en debug y release), ejecutá desde la raíz con Python 3 y
+las dependencias de Cargo descargadas. El script copia `app_basica.rs` y el
+lockfile a un directorio temporal, compila la app sin features opcionales y
+repite release con `ui/a11y-android`. Esa compilación usa el host. Para probar
+Android necesitás además el target de Rust y el SDK correspondiente.
 
 ```sh
 bash ui/scripts/check-consumer-features.sh

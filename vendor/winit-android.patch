@@ -1,4 +1,4 @@
-diff -ruN -x .cargo-ok -x Cargo.lock a/Cargo.toml b/Cargo.toml
+diff -ruN -x .DS_Store -x .cargo-ok -x Cargo.lock a/Cargo.toml b/Cargo.toml
 --- a/Cargo.toml	1969-12-31 21:00:01
 +++ b/Cargo.toml	2026-12-20 22:31:55
 @@ -409,7 +409,7 @@
@@ -10,7 +10,13 @@ diff -ruN -x .cargo-ok -x Cargo.lock a/Cargo.toml b/Cargo.toml
  
  [target.'cfg(target_os = "android")'.dependencies.ndk]
  version = "0.9.0"
-diff -ruN -x .cargo-ok -x Cargo.lock a/src/event_loop.rs b/src/event_loop.rs
+diff -ruN -x .DS_Store -x .cargo-ok -x Cargo.lock a/README.md b/README.md
+--- a/README.md	2006-07-23 22:21:28
++++ b/README.md	2026-12-23 08:55:27
+@@ -38 +38 @@
+-For contributing guidelines see [CONTRIBUTING.md](./CONTRIBUTING.md).
++For contributing guidelines see [upstream winit](https://github.com/rust-windowing/winit#contributing).
+diff -ruN -x .DS_Store -x .cargo-ok -x Cargo.lock a/src/event_loop.rs b/src/event_loop.rs
 --- a/src/event_loop.rs	2006-07-23 22:21:28
 +++ b/src/event_loop.rs	2026-12-20 22:31:55
 @@ -127,7 +127,7 @@
@@ -22,7 +28,7 @@ diff -ruN -x .cargo-ok -x Cargo.lock a/src/event_loop.rs b/src/event_loop.rs
      pub(crate) fn allow_event_loop_recreation() {
          EVENT_LOOP_CREATED.store(false, Ordering::Relaxed);
      }
-diff -ruN -x .cargo-ok -x Cargo.lock a/src/platform/android.rs b/src/platform/android.rs
+diff -ruN -x .DS_Store -x .cargo-ok -x Cargo.lock a/src/platform/android.rs b/src/platform/android.rs
 --- a/src/platform/android.rs	2006-07-23 22:21:28
 +++ b/src/platform/android.rs	2026-12-20 22:32:18
 @@ -70,6 +70,7 @@
@@ -86,7 +92,7 @@ diff -ruN -x .cargo-ok -x Cargo.lock a/src/platform/android.rs b/src/platform/an
      }
  }
  
-diff -ruN -x .cargo-ok -x Cargo.lock a/src/platform_impl/android/key_action.rs b/src/platform_impl/android/key_action.rs
+diff -ruN -x .DS_Store -x .cargo-ok -x Cargo.lock a/src/platform_impl/android/key_action.rs b/src/platform_impl/android/key_action.rs
 --- a/src/platform_impl/android/key_action.rs	1969-12-31 21:00:00
 +++ b/src/platform_impl/android/key_action.rs	2026-12-22 15:49:21
 @@ -0,0 +1,91 @@
@@ -181,7 +187,7 @@ diff -ruN -x .cargo-ok -x Cargo.lock a/src/platform_impl/android/key_action.rs b
 +        assert!(!is_cancelled(0, 0x20));
 +    }
 +}
-diff -ruN -x .cargo-ok -x Cargo.lock a/src/platform_impl/android/mod.rs b/src/platform_impl/android/mod.rs
+diff -ruN -x .DS_Store -x .cargo-ok -x Cargo.lock a/src/platform_impl/android/mod.rs b/src/platform_impl/android/mod.rs
 --- a/src/platform_impl/android/mod.rs	2006-07-23 22:21:28
 +++ b/src/platform_impl/android/mod.rs	2026-12-22 15:13:20
 @@ -6,7 +6,7 @@
@@ -460,7 +466,7 @@ diff -ruN -x .cargo-ok -x Cargo.lock a/src/platform_impl/android/mod.rs b/src/pl
                                  },
                                  is_synthetic: false,
                              },
-diff -ruN -x .cargo-ok -x Cargo.lock a/src/platform_impl/android/surface_size.rs b/src/platform_impl/android/surface_size.rs
+diff -ruN -x .DS_Store -x .cargo-ok -x Cargo.lock a/src/platform_impl/android/surface_size.rs b/src/platform_impl/android/surface_size.rs
 --- a/src/platform_impl/android/surface_size.rs	1969-12-31 21:00:00
 +++ b/src/platform_impl/android/surface_size.rs	2026-12-20 22:31:55
 @@ -0,0 +1,142 @@

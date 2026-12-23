@@ -1,7 +1,6 @@
 //! 2D.0 — Fronteras con estado: `Show`, `Dialog` y `Portal`.
 //!
-//! Reproducciones (PASO 1) del contrato `docs/phase-02/2d0/audit.md` §5.2–5.5:
-//! un componente creado/vinculado en el árbol A, operado con `&mut B` (árbol
+//! Un componente creado/vinculado en el árbol A, operado con `&mut B` (árbol
 //! nuevo con las MISMAS inserciones, por tanto ids que colisionan), debe
 //! rechazar la operación SIN EFECTOS: no corre la closure, no crea nodos ni
 //! subscopes en A ni en B, no cambia el foco ni el estado lógico, no re-parenta

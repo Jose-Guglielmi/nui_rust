@@ -15,5 +15,5 @@ fi
 # del diff sean relativas y estables. Excluye lo que nunca se copia.
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 ln -s "$(cd "$ORIG" && pwd)" "$W/a"; ln -s "$PWD/vendor/winit-android" "$W/b"
-(cd "$W" && diff -ruN -x .cargo-ok -x Cargo.lock a/ b/) > vendor/winit-android.patch || true
+(cd "$W" && diff -ruN -x .DS_Store -x .cargo-ok -x Cargo.lock a/ b/) > vendor/winit-android.patch || true
 grep -c '^[-+][^-+]' vendor/winit-android.patch

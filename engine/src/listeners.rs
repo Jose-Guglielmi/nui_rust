@@ -4,7 +4,7 @@
 //! de sus ids. El despacho vive en [`crate::tree::WidgetTree`]: aquí solo se
 //! declaran las claves globales, las fases y las firmas de callback.
 //!
-//! Contrato (ver `docs/phase-01/1a-event-architecture.md`):
+//! Reglas de identidad y despacho
 //! * Las keys son únicas entre TODOS los árboles del proceso.
 //! * Una [`ListenerId`] pertenece al árbol que la creó; usarla en otro árbol
 //!   devuelve `false` en las operaciones de gestión.
