@@ -1,0 +1,143 @@
+[package]
+name = "engine"
+version.workspace = true
+edition.workspace = true
+description = "Retained-mode UI engine on wgpu/winit (Metal now, Vulkan/GLES later)."
+
+[lints]
+workspace = true
+
+[dependencies]
+wgpu = "=30.0.1"
+pollster = "0.4"
+taffy = { version = "=0.15", default-features = false, features = [
+    "std",
+    "flexbox",
+    "block_layout",
+    "content_size",
+] }
+parley = "=0.12.0"
+fontique = "=0.12.0"
+swash = { version = "=0.2.10", features = ["render"] }
+slotmap = "1.1"
+# f16 para empaquetar grosores de borde en 2×16 bits (ver `scene::pack2x16` y
+# `unpack2x16float` en `shaders/rects.wgsl`). Ya está en el lock (2.7.1) como
+# transitiva; `default-features = false` evita arrastrar `std`/`serde`.
+half = { version = "2.7", default-features = false }
+# Segmentación de grafemas (UAX #29) para `src/text_edit.rs`: cursor, Backspace
+# y Delete operan por clúster (emoji ZWJ, modificadores de tono, acentos
+# combinantes). Es dep DIRECTA, pero la versión se alinea a propósito con la
+# transitiva que ya resuelve winit 0.30 (`1.13.3` en Cargo.lock): pedir una
+# major distinta duplicaría el árbol sin ganar nada.
+unicode-segmentation = "1"
+# Semántica de accesibilidad (F16): proyección CPU del árbol a `TreeUpdate`.
+# Core puro (Rust, sin bindings nativos): la parte de plataforma vive en los
+# adaptadores `a11y_macos` / `a11y_android`, gateados por target.
+accesskit = "=0.25.2"
+png = { version = "0.18", optional = true }
+jpeg-decoder = { version = "0.3", optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"], optional = true }
+
+# Tag del colorspace del `CAMetalLayer` (ver `src/colorspace.rs`): wgpu 30.0.1
+# no puede expresar `kCGColorSpaceExtendedSRGB` para un formato 8-bit y lo
+# retaggeamos nosotros tras cada `configure`. Misma versión y features que las
+# que ya pide wgpu-hal en su propia dep, para no alterar el lock.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CGColorSpace",
+] }
+
+# Adaptador AccessKit de macOS (F16). `accesskit_winit` 0.34 solo soporta
+# macOS/Linux/Windows y su impl de Android exige GameActivity (paniquea con
+# NativeActivity), así que JAMÁS se compila en Android. `rwh_06` = interfaz
+# `raw-window-handle` 0.6, la que usa winit 0.30.
+[target.'cfg(target_os = "macos")'.dependencies]
+accesskit_winit = { version = "=0.34.2", default-features = false, features = [
+    "rwh_06",
+] }
+# Menú contextual nativo de selección (W5a): `NSMenu`/`NSMenuItem` sobre la
+# `NSView` de winit. objc2 0.6 convive con el 0.5/0.6 que ya resuelven
+# accesskit_winit/wgpu/arboard; NO se mezclan tipos entre versiones (el puente
+# es el `NonNull<c_void>` de `raw_window_handle`, re-exportado por winit).
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSView",
+    "NSEvent",
+    "NSWorkspace",
+    "NSAccessibility",
+] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "NSError",
+    "NSFileManager",
+    "NSString",
+    "NSGeometry",
+    "NSURL",
+] }
+
+# winit en Android: fork vendorizado (`vendor/winit-android`, winit 0.30.13 +
+# parche mínimo: `MainEvent::Destroy` termina el EventLoop y se admiten EventLoops
+# sucesivos). Cargo no admite una misma dependencia con orígenes distintos según
+# el target, así que entra con el alias `winit_android` y `src/lib.rs` lo expone
+# como `winit` en Android (`extern crate winit_android as winit`). Habilita aquí
+# `android-native-activity`, así los consumidores no dependen de winit.
+# Escritorio conserva el winit oficial (ver más abajo).
+# JNI (F14b, android_insets): mismo crate jni 0.22 que consume android-activity, sin duplicar glue.
+[target.'cfg(target_os = "android")'.dependencies]
+winit_android = { package = "winit", path = "../vendor/winit-android", features = ["android-native-activity"] }
+jni = "0.22"
+# Adaptador AccessKit de Android (F16): `InjectingAdapter` manual sobre JNI.
+# Trae `jni` 0.21 en paralelo al 0.22 del engine (aceptado: árbol de deps
+# duplicado a cambio de no tocar el glue existente). `embedded-dex` empaqueta
+# el DEX de la librería de accesibilidad en el APK.
+accesskit_android = { version = "=0.9.1", optional = true, features = [
+    "embedded-dex",
+] }
+
+# Clipboard (fachada propia en `src/clipboard.rs`): arboard no soporta Android,
+# así que la gateamos fuera de ese target para no romper el build.
+# `default-features = false` evita arrastrar la crate `image` (solo pila objc2).
+[target.'cfg(not(target_os = "android"))'.dependencies]
+winit = "0.30.13"
+arboard = { version = "3.7", default-features = false }
+
+# Validación CPU del WGSL en tests (parseo + validación, sin GPU). Misma
+# versión que ya resuelve wgpu 30.0.1 en el lock.
+[dev-dependencies]
+naga = { version = "=30.0.2", features = ["wgsl-in"] }
+# Valida en CPU que los árboles iniciales sean aceptados por el mismo
+# consumidor usado transitivamente por accesskit_android.
+accesskit_consumer = "=0.39.2"
+
+# Benchmarks (criterion sin `plotters` ni `rayon`: solo el harness de medición,
+# para no arrastrar dependencias pesadas al árbol de dev). Gateado fuera de
+# Android: en esos targets `benches/core.rs` compila como un `fn main()` vacío
+# y criterion ni se descarga.
+[target.'cfg(not(target_os = "android"))'.dev-dependencies]
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "core"
+harness = false
+
+[features]
+default = ["images"]
+# Adaptador de accesibilidad Android (`accesskit_android` + módulo
+# `a11y_android`). Off por defecto: solo las builds de Android que quieran
+# publicar el árbol semántico lo activan (`--features a11y-android`).
+a11y-android = ["dep:accesskit_android"]
+# Expone `#[doc(hidden)] state::executor::test_support` fuera de `cfg(test)`
+# para que los tests de integración de otros crates del workspace (p. ej.
+# `ui/tests`, b48) puedan instalar pausas deterministas del ejecutor. Off por
+# defecto; no forma parte de la API estable.
+test-hooks = []
+# Inyección de fallos para QA en dispositivo (`engine::qa_faults`). Off por
+# defecto: no debe activarse en una app de producción.
+qa-fault-injection = []
+images = ["dep:png", "dep:jpeg-decoder", "dep:image"]
+image-processing = ["images", "dep:image"]

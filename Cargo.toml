@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = [
+    "engine",
+    "ui",
+    "ui-view",
+    "ui-macros",
+    "demo18",
+    "tools/uidectl",
+    "tools/nui-app-icons",
+    "ui-mcp",
+]
+# `vendor/` guarda el fork de winit para Android (ver `vendor/README.md`): es una
+# dependencia por ruta, no un miembro del workspace de desarrollo.
+exclude = ["vendor"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+
+# Perfil release de tamaño (APK): símbolos fuera, LTO total y un único codegen
+# unit para que el enlazador descarte más código. Se omite `panic = "abort"`
+# a propósito: el engine usa `catch_unwind` y necesita unwinding.
+[profile.release]
+strip = "symbols"
+lto = "fat"
+codegen-units = 1
+opt-level = 3

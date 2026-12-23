@@ -1,0 +1,21 @@
+//! Crate lib generado por `nui new`.
+//!
+//! Se compila como `rlib` para el binario de escritorio y como `cdylib`
+//! (`lib{{lib_name_md}}.so`) para Android. El glue de NativeActivity busca el
+//! símbolo `android_main` exportado aquí. El motor trae el backend Android
+//! (winit con `android-native-activity`) por su cuenta: la app solo depende de
+//! `engine` y `ui`.
+
+pub mod ui;
+
+/// Entry point de NativeActivity (solo existe en el target android).
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub fn android_main(app: engine::AndroidApp) {
+    // `demo_config` se pasa sin llamar: el motor la ejecuta protegida, y un
+    // panic al construir la app cierra la Activity en vez de abortar.
+    let options = engine::RuntimeOptions::default();
+    if let Err(err) = engine::run_android_with(app, options, ui::demo_config) {
+        eprintln!("error fatal del motor en Android: {err}");
+    }
+}

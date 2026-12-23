@@ -1,0 +1,36 @@
+/target
+
+# Android: salidas de build de gradle y artefactos regenerables (cargo ndk)
+**/android/app/build/
+**/android/build/
+**/android/.gradle/
+**/android/local.properties
+**/android/app/src/main/jniLibs/**/*.so
+
+# Sistema
+.DS_Store
+
+# Archivos generados y configuración privada
+**/target/
+**/.gradle/
+**/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+**/key.properties
+**/signing.properties
+.env
+.env.*
+!.env.example
+*.log
+*.ips
+/.respaldo-local-*/
+/.claude/
+/.codex/
+/.serena/
+/.codegraph/
+/graphify-out/

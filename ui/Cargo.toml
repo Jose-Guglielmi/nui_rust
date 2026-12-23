@@ -1,0 +1,28 @@
+[package]
+name = "ui"
+version.workspace = true
+edition.workspace = true
+description = "Framework de componentes retained-mode sobre el motor `engine`."
+
+[lints]
+workspace = true
+
+[dependencies]
+engine = { path = "../engine" }
+ui-macros = { path = "../ui-macros" }
+ui-view = { path = "../ui-view" }
+
+[features]
+default = []
+view-runtime = ["ui-view/parse"]
+# Operaciones de imagen (resize/crop/rotate) con la crate `image`.
+image-processing = ["engine/image-processing"]
+a11y-android = ["engine/a11y-android"]
+
+[dev-dependencies]
+# Habilita `engine::state::executor::test_support` en los tests de integración
+# de `ui` (pausas deterministas del ejecutor; ver b48).
+engine = { path = "../engine", features = ["test-hooks"] }
+# Los tests de `view!` parsean IR con `ui_view::parse_view` (solo en tests:
+# las apps no arrastran `syn`).
+ui-view = { path = "../ui-view", features = ["parse"] }

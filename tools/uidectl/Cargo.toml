@@ -1,0 +1,27 @@
+[package]
+name = "uidectl"
+version.workspace = true
+edition.workspace = true
+description = "Dev tool for the UI engine: environment doctor, interactive Android setup, wireless pairing (QR), build and deploy of demos."
+# El binario público es `nui` (el paquete y el directorio siguen siendo
+# `uidectl`). Desactivar autobins evita un target automático duplicado sobre
+# src/main.rs.
+autobins = false
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "nui"
+path = "src/main.rs"
+
+[dependencies]
+# QR en terminal: renderizador de half-blocks, cero dependencias en modo base.
+qrcode = { version = "0.14", default-features = false }
+# Generación build-time de iconos macOS/Android a partir de PNG.
+nui-app-icons = { path = "../nui-app-icons" }
+ui-view = { path = "../../ui-view", features = ["parse"] }
+syn = { version = "2", features = ["full", "parsing", "visit", "visit-mut"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"

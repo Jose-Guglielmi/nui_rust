@@ -1,0 +1,20 @@
+[package]
+name = "demo18"
+version.workspace = true
+edition.workspace = true
+description = "Demo 18: pantalla Settings estilo fintech (header, tarjetas de opciones, toggle Face ID, tab bar) sobre el framework ui"
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+engine = { path = "../engine" }
+ui = { path = "../ui" }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30.13", features = ["android-native-activity"] }

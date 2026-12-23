@@ -1,0 +1,9 @@
+[package]
+name = "nui-app-icons"
+edition.workspace = true
+version.workspace = true
+license = "MIT OR Apache-2.0"
+description = "Build-time Rust API for macOS ICNS/iconsets and Android launcher/adaptive icons"
+
+[dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["png"] }

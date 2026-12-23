@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      Fase 5 — NativeActivity sin código Java (android:hasCode="false"):
+      no hay .dex en el APK. El glue (android-activity 0.6, enlazado dentro
+      de libdemo18.so vía winit) exporta ANativeActivity_onCreate; el sistema
+      lo descubre por el meta-data android.app.lib_name.
+    -->
+    <application
+        android:label="Settings demo18"
+        android:hasCode="false"
+        android:theme="@style/AppTheme">
+
+        <!--
+          lib_name DEBE coincidir con el nombre del cdylib de cargo:
+          crate `demo18` → libdemo18.so.
+          AppTheme (res/themes.xml) extiende
+          @android:style/Theme.DeviceDefault.NoActionBar y añade
+          android:windowLayoutInDisplayCutoutMode según la versión (values /
+          values-v28 / values-v30): con API 26/27 no existe el atributo de
+          cutout, API 28/29 usa shortEdges y API 30+ usa always. hasCode=false
+          solo gobierna si se compila DEX; los recursos de res/ sí se
+          compilan normalmente.
+          configChanges: evita que la rotación RECREÉ la Activity (con
+          NativeActivity el cambio de tamaño llega como WindowEvent::Resized
+          y el motor re-layauta solo).
+        -->
+        <activity
+            android:name="android.app.NativeActivity"
+            android:label="Settings demo18"
+            android:exported="true"
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|keyboard|navigation">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="demo18" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

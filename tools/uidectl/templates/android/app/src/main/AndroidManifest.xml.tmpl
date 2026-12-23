@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      Scaffold con las clases Java del motor (android:hasCode="true"): el APK
+      incluye un classes.dex compilado desde engine/android/java (añadido como
+      source set en app/build.gradle.kts) y el cdylib lib<lib_name>.so.
+
+      La Activity launcher es ActionModeNativeActivity, una subclase de
+      NativeActivity que añade el puente IME y el ActionMode nativo del motor.
+      launchMode="singleTop": si la Activity ya está arriba de su task, Android
+      la reutiliza en lugar de crear otra instancia; el intent nuevo llega a
+      Rust por onNewIntent (ver ANDROID.md, sección 9). Los filtros de deep
+      links son decisión de cada app.
+
+      El sistema sigue localizando el .so por el meta-data
+      android.app.lib_name y el entry point ANativeActivity_onCreate.
+    -->
+    <application
+        android:label="{{app_label_xml}}"
+        android:icon="${nuiIcon}"
+        android:roundIcon="${nuiIcon}"
+        android:hasCode="true"
+        android:theme="@style/AppTheme">
+
+        <activity
+            android:name="com.thinkly.engine.android.ActionModeNativeActivity"
+            android:label="{{app_label_xml}}"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|keyboard|navigation">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="{{lib_name_xml}}" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

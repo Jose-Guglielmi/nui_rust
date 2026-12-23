@@ -1,0 +1,608 @@
+diff -ruN -x .cargo-ok -x Cargo.lock a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml	1969-12-31 21:00:01
++++ b/Cargo.toml	2026-12-20 22:31:55
+@@ -409,7 +409,7 @@
+ version = "0.1"
+ 
+ [target.'cfg(target_os = "android")'.dependencies.android-activity]
+-version = "0.6.0"
++version = "=0.6.1"
+ 
+ [target.'cfg(target_os = "android")'.dependencies.ndk]
+ version = "0.9.0"
+diff -ruN -x .cargo-ok -x Cargo.lock a/src/event_loop.rs b/src/event_loop.rs
+--- a/src/event_loop.rs	2006-07-23 22:21:28
++++ b/src/event_loop.rs	2026-12-20 22:31:55
+@@ -127,7 +127,7 @@
+         })
+     }
+ 
+-    #[cfg(web_platform)]
++    #[cfg(any(web_platform, android_platform))]
+     pub(crate) fn allow_event_loop_recreation() {
+         EVENT_LOOP_CREATED.store(false, Ordering::Relaxed);
+     }
+diff -ruN -x .cargo-ok -x Cargo.lock a/src/platform/android.rs b/src/platform/android.rs
+--- a/src/platform/android.rs	2006-07-23 22:21:28
++++ b/src/platform/android.rs	2026-12-20 22:32:18
+@@ -70,6 +70,7 @@
+ //! 4. Pass a clone of the `AndroidApp` that your application receives to Winit when building your
+ //!    event loop (as shown above).
+ 
++use crate::event::KeyEvent;
+ use crate::event_loop::{ActiveEventLoop, EventLoop, EventLoopBuilder};
+ use crate::window::{Window, WindowAttributes};
+ 
+@@ -79,11 +80,52 @@
+ pub trait EventLoopExtAndroid {
+     /// Get the [`AndroidApp`] which was used to create this event loop.
+     fn android_app(&self) -> &AndroidApp;
++
++    /// Hands the Activity's saved instance state to the application, as opaque bytes.
++    ///
++    /// Must be called before running the loop. `restored` runs once, on the first
++    /// `MainEvent::Resume`, with what Android restored for this Activity (`None` if nothing).
++    /// `save` runs on every `MainEvent::SaveState`, on the event loop thread, while the Java
++    /// main thread waits in `onSaveInstanceState`: `Some(bytes)` replaces the saved state (empty
++    /// clears it) and `None` keeps the previous one. Without handlers nothing changes.
++    fn set_saved_state_handlers(
++        &mut self,
++        restored: Box<dyn FnOnce(Option<Vec<u8>>)>,
++        save: Box<dyn FnMut() -> Option<Vec<u8>>>,
++    );
+ }
+ 
+ impl<T> EventLoopExtAndroid for EventLoop<T> {
+     fn android_app(&self) -> &AndroidApp {
+         &self.event_loop.android_app
++    }
++
++    fn set_saved_state_handlers(
++        &mut self,
++        restored: Box<dyn FnOnce(Option<Vec<u8>>)>,
++        save: Box<dyn FnMut() -> Option<Vec<u8>>>,
++    ) {
++        self.event_loop.saved_state = Some(SavedStateHandlers { restored: Some(restored), save });
++    }
++}
++
++/// Handlers set with [`EventLoopExtAndroid::set_saved_state_handlers`].
++pub(crate) struct SavedStateHandlers {
++    pub(crate) restored: Option<Box<dyn FnOnce(Option<Vec<u8>>)>>,
++    pub(crate) save: Box<dyn FnMut() -> Option<Vec<u8>>>,
++}
++
++/// Additional methods on [`KeyEvent`] that are specific to Android.
++pub trait KeyEventExtAndroid {
++    /// Whether the system cancelled the key press (`FLAG_CANCELED`): the key is reported as
++    /// released, but the press must not trigger its action. Android may still deliver the real
++    /// release afterwards.
++    fn is_cancelled(&self) -> bool;
++}
++
++impl KeyEventExtAndroid for KeyEvent {
++    fn is_cancelled(&self) -> bool {
++        self.platform_specific.cancelled
+     }
+ }
+ 
+diff -ruN -x .cargo-ok -x Cargo.lock a/src/platform_impl/android/key_action.rs b/src/platform_impl/android/key_action.rs
+--- a/src/platform_impl/android/key_action.rs	1969-12-31 21:00:00
++++ b/src/platform_impl/android/key_action.rs	2026-12-22 15:49:21
+@@ -0,0 +1,91 @@
++//! Traducción de la acción y los flags de un `KeyEvent` de Android. Lógica pura: sus tests se
++//! ejecutan en escritorio desde `engine`.
++
++/// `AKEY_EVENT_ACTION_DOWN`.
++const ACTION_DOWN: u32 = 0;
++/// `AKEY_EVENT_ACTION_UP`.
++const ACTION_UP: u32 = 1;
++/// `AKEY_EVENT_FLAG_CANCELED`.
++const FLAG_CANCELED: u32 = 0x20;
++
++/// `true` si la tecla se pulsa y `false` si se suelta. `None` si la acción no pulsa ni suelta nada: `ACTION_MULTIPLE` (texto sin
++/// tecla, obsoleta) y las que Android pueda agregar.
++pub(super) fn pressed(action: u32) -> Option<bool> {
++    match action {
++        ACTION_DOWN => Some(true),
++        ACTION_UP => Some(false),
++        _ => None,
++    }
++}
++
++/// ¿Es un `ACTION_UP` con el que el sistema anula la pulsación?
++pub(super) fn is_cancelled(action: u32, flags: u32) -> bool {
++    action == ACTION_UP && flags & FLAG_CANCELED != 0
++}
++
++/// Shift, Ctrl, Alt y Meta de un `metaState` (`AMETA_*`), sin distinguir izquierda y derecha.
++pub(super) fn modifiers(meta_state: u32) -> [bool; 4] {
++    const SHIFT: u32 = 0x1 | 0x40 | 0x80;
++    const CTRL: u32 = 0x1000 | 0x2000 | 0x4000;
++    const ALT: u32 = 0x2 | 0x10 | 0x20;
++    const META: u32 = 0x1_0000 | 0x2_0000 | 0x4_0000;
++    [SHIFT, CTRL, ALT, META].map(|mask| meta_state & mask != 0)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn solo_down_y_up_cambian_el_estado() {
++        assert_eq!(pressed(0), Some(true));
++        assert_eq!(pressed(1), Some(false));
++        assert_eq!(pressed(2), None, "ACTION_MULTIPLE no suelta la tecla");
++        assert_eq!(pressed(3), None);
++        assert_eq!(pressed(u32::MAX), None);
++    }
++
++    #[test]
++    fn cada_modificador_de_cualquier_lado() {
++        for (meta, esperado) in [
++            (0x41, [true, false, false, false]),
++            (0x81, [true, false, false, false]),
++            (0x3000, [false, true, false, false]),
++            (0x5000, [false, true, false, false]),
++            (0x12, [false, false, true, false]),
++            (0x22, [false, false, true, false]),
++            (0x3_0000, [false, false, false, true]),
++            (0x5_0000, [false, false, false, true]),
++            (0x3041, [true, true, false, false]),
++            (0x7_70f3, [true; 4]),
++        ] {
++            assert_eq!(modifiers(meta), esperado, "{meta:#x}");
++        }
++    }
++
++    #[test]
++    fn un_solo_lado_sin_el_bit_generico_tambien_cuenta() {
++        assert_eq!(modifiers(0x80), [true, false, false, false]);
++        assert_eq!(modifiers(0x4000), [false, true, false, false]);
++    }
++
++    #[test]
++    fn los_bloqueos_y_fn_no_son_modificadores() {
++        // SYM, FUNCTION, CAPS_LOCK, NUM_LOCK y SCROLL_LOCK.
++        assert_eq!(
++            modifiers(0x4 | 0x8 | 0x10_0000 | 0x20_0000 | 0x40_0000),
++            [false; 4]
++        );
++        assert_eq!(modifiers(0), [false; 4]);
++    }
++
++    #[test]
++    fn solo_un_up_puede_estar_cancelado() {
++        assert!(is_cancelled(1, 0x20));
++        assert!(is_cancelled(1, 0x20 | 0x8 | 0x40), "junto a otros flags");
++        assert!(!is_cancelled(1, 0));
++        // FROM_SYSTEM, VIRTUAL_HARD_KEY, LONG_PRESS, CANCELED_LONG_PRESS, TRACKING, FALLBACK.
++        assert!(!is_cancelled(1, 0x8 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400));
++        assert!(!is_cancelled(0, 0x20));
++    }
++}
+diff -ruN -x .cargo-ok -x Cargo.lock a/src/platform_impl/android/mod.rs b/src/platform_impl/android/mod.rs
+--- a/src/platform_impl/android/mod.rs	2006-07-23 22:21:28
++++ b/src/platform_impl/android/mod.rs	2026-12-22 15:13:20
+@@ -6,7 +6,7 @@
+ use std::sync::{mpsc, Arc, Mutex};
+ use std::time::{Duration, Instant};
+ 
+-use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
++use android_activity::input::{InputEvent, Keycode, MotionAction};
+ use android_activity::{
+     AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
+ };
+@@ -18,6 +18,7 @@
+ use crate::error::EventLoopError;
+ use crate::event::{self, Force, InnerSizeWriter, StartCause};
+ use crate::event_loop::{self, ActiveEventLoop as RootAEL, ControlFlow, DeviceEvents};
++use crate::keyboard::ModifiersState;
+ use crate::platform::pump_events::PumpStatus;
+ use crate::platform_impl::Fullscreen;
+ use crate::window::{
+@@ -26,7 +27,11 @@
+ };
+ 
+ mod keycodes;
++mod key_action;
++mod surface_size;
+ 
++use surface_size::SurfaceSizeTracker;
++
+ pub(crate) use crate::cursor::{
+     NoCustomCursor as PlatformCustomCursor, NoCustomCursor as PlatformCustomCursorSource,
+ };
+@@ -129,8 +134,26 @@
+ }
+ 
+ #[derive(Debug, Clone, Eq, PartialEq, Hash)]
+-pub struct KeyEventExtra {}
++pub struct KeyEventExtra {
++    /// `ACTION_UP` con `FLAG_CANCELED`.
++    pub(crate) cancelled: bool,
++}
+ 
++/// Flags de un evento de tecla: `android-activity` 0.6 no los expone.
++fn key_event_flags(key: &android_activity::input::KeyEvent<'_>) -> u32 {
++    use android_activity::input::KeyEvent as Wrapper;
++    use ndk::event::KeyEvent as Inner;
++    const _: () = assert!(
++        std::mem::size_of::<Wrapper<'static>>() == std::mem::size_of::<Inner>()
++            && std::mem::align_of::<Wrapper<'static>>() == std::mem::align_of::<Inner>()
++    );
++    // SAFETY: con el backend `native-activity`, el único que usa este fork, `Wrapper` es
++    // `#[repr(transparent)]` sobre `Inner`. Es un detalle privado de android-activity; por eso
++    // `Cargo.toml` fija la versión exacta en la que se comprobó.
++    let inner = unsafe { &*std::ptr::from_ref(key).cast::<Inner>() };
++    inner.flags().0
++}
++
+ pub struct EventLoop<T: 'static> {
+     pub(crate) android_app: AndroidApp,
+     window_target: event_loop::ActiveEventLoop,
+@@ -143,8 +166,30 @@
+     cause: StartCause,
+     ignore_volume_keys: bool,
+     combining_accent: Option<char>,
++    modifiers: ModifiersState,
++    surface_size: SurfaceSizeTracker,
++    /// Estado guardado de la Activity, entregado como bytes opacos.
++    pub(crate) saved_state: Option<crate::platform::android::SavedStateHandlers>,
++    // Debe ser el ÚLTIMO campo: los campos se destruyen en orden de declaración, así el
++    // permiso para crear otro `EventLoop` se devuelve cuando ya se liberó todo lo anterior.
++    _creation_guard: EventLoopCreationGuard,
+ }
+ 
++/// Tamaño vivo del `ANativeWindow` actual, en píxeles físicos.
++fn live_surface_size(app: &AndroidApp) -> Option<(u32, u32)> {
++    let window = app.native_window()?;
++    Some((window.width().try_into().ok()?, window.height().try_into().ok()?))
++}
++
++/// Devuelve el permiso de creación de `EventLoop` al destruirse.
++struct EventLoopCreationGuard;
++
++impl Drop for EventLoopCreationGuard {
++    fn drop(&mut self) {
++        crate::event_loop::EventLoopBuilder::<()>::allow_event_loop_recreation();
++    }
++}
++
+ #[derive(Debug, Clone, PartialEq)]
+ pub(crate) struct PlatformSpecificEventLoopAttributes {
+     pub(crate) android_app: Option<AndroidApp>,
+@@ -192,6 +237,10 @@
+             cause: StartCause::Init,
+             ignore_volume_keys: attributes.ignore_volume_keys,
+             combining_accent: None,
++            modifiers: ModifiersState::empty(),
++            surface_size: SurfaceSizeTracker::default(),
++            saved_state: None,
++            _creation_guard: EventLoopCreationGuard,
+         })
+     }
+ 
+@@ -204,6 +253,8 @@
+         let cause = self.cause;
+         let mut pending_redraw = self.pending_redraw;
+         let mut resized = false;
++        // Eventos tras los que el tamaño pudo cambiar sin `WindowResized` (ver `surface_size`).
++        let mut check_size = false;
+ 
+         callback(event::Event::NewEvents(cause), self.window_target());
+ 
+@@ -212,14 +263,20 @@
+ 
+             match event {
+                 MainEvent::InitWindow { .. } => {
++                    self.surface_size.window_created(live_surface_size(&self.android_app));
+                     callback(event::Event::Resumed, self.window_target());
+                 },
+                 MainEvent::TerminateWindow { .. } => {
+                     callback(event::Event::Suspended, self.window_target());
++                    self.surface_size.window_destroyed();
+                 },
+                 MainEvent::WindowResized { .. } => resized = true,
+-                MainEvent::RedrawNeeded { .. } => pending_redraw = true,
++                MainEvent::RedrawNeeded { .. } => {
++                    pending_redraw = true;
++                    check_size = true;
++                },
+                 MainEvent::ContentRectChanged { .. } => {
++                    check_size = true;
+                     warn!("TODO: find a way to notify application of content rect change");
+                 },
+                 MainEvent::GainedFocus => {
+@@ -234,6 +291,7 @@
+                 },
+                 MainEvent::LostFocus => {
+                     HAS_FOCUS.store(false, Ordering::Relaxed);
++                    self.update_modifiers(0, callback);
+                     callback(
+                         event::Event::WindowEvent {
+                             window_id: window::WindowId(WindowId),
+@@ -243,6 +301,7 @@
+                     );
+                 },
+                 MainEvent::ConfigChanged { .. } => {
++                    check_size = true;
+                     let monitor = MonitorHandle::new(self.android_app.clone());
+                     let old_scale_factor = monitor.scale_factor();
+                     let scale_factor = monitor.scale_factor();
+@@ -269,14 +328,26 @@
+                     // XXX: how to forward this state to applications?
+                     warn!("TODO: forward onStart notification to application");
+                 },
+-                MainEvent::Resume { .. } => {
++                MainEvent::Resume { loader, .. } => {
+                     debug!("App Resumed - is running");
++                    // Solo el primero: los siguientes devuelven lo guardado en esta misma
++                    // Activity, que la app ya tiene.
++                    if let Some(restored) =
++                        self.saved_state.as_mut().and_then(|handlers| handlers.restored.take())
++                    {
++                        restored(loader.load());
++                    }
+                     self.running = true;
++                    // Un resize recibido en pausa no se entregó: se recupera aquí.
++                    check_size = true;
+                 },
+-                MainEvent::SaveState { .. } => {
+-                    // XXX: how to forward this state to applications?
+-                    // XXX: also how do we expose state restoration to apps?
+-                    warn!("TODO: forward saveState notification to application");
++                MainEvent::SaveState { saver, .. } => {
++                    // El hilo Java espera aquí: `onSaveInstanceState` recibe lo que se guarde.
++                    if let Some(state) =
++                        self.saved_state.as_mut().and_then(|handlers| (handlers.save)())
++                    {
++                        saver.store(&state);
++                    }
+                 },
+                 MainEvent::Pause => {
+                     debug!("App Paused - stopped running");
+@@ -287,9 +358,11 @@
+                     warn!("TODO: forward onStop notification to application");
+                 },
+                 MainEvent::Destroy => {
+-                    // XXX: maybe exit mainloop to drop things before being
+-                    // killed by the OS?
+-                    warn!("TODO: forward onDestroy notification to application");
++                    // `onDestroy` bloquea el hilo Java hasta que `android_main` retorne
++                    // (android-activity): el bucle debe terminar aquí.
++                    debug!("App Destroyed - exiting event loop");
++                    self.running = false;
++                    self.window_target.p.exit();
+                 },
+                 MainEvent::InsetsChanged { .. } => {
+                     // XXX: how to forward this state to applications?
+@@ -330,17 +403,15 @@
+         }
+ 
+         if self.running {
+-            if resized {
+-                let size = if let Some(native_window) = self.android_app.native_window().as_ref() {
+-                    let width = native_window.width() as _;
+-                    let height = native_window.height() as _;
+-                    PhysicalSize::new(width, height)
+-                } else {
+-                    PhysicalSize::new(0, 0)
+-                };
++            let new_size = if resized || check_size {
++                self.surface_size.observe(live_surface_size(&self.android_app), resized)
++            } else {
++                None
++            };
++            if let Some((width, height)) = new_size {
+                 let event = event::Event::WindowEvent {
+                     window_id: window::WindowId(WindowId),
+-                    event: event::WindowEvent::Resized(size),
++                    event: event::WindowEvent::Resized(PhysicalSize::new(width, height)),
+                 };
+                 callback(event, self.window_target());
+             }
+@@ -362,6 +433,29 @@
+         self.pending_redraw = pending_redraw;
+     }
+ 
++    /// Emite `ModifiersChanged` si `meta_state` cambia los modificadores. Cada tecla trae los
++    /// suyos, así que un `UP` perdido no los deja trabados.
++    fn update_modifiers<F>(&mut self, meta_state: u32, callback: &mut F)
++    where
++        F: FnMut(event::Event<T>, &RootAEL),
++    {
++        let [shift, control, alt, meta] = key_action::modifiers(meta_state);
++        let mut modifiers = ModifiersState::empty();
++        modifiers.set(ModifiersState::SHIFT, shift);
++        modifiers.set(ModifiersState::CONTROL, control);
++        modifiers.set(ModifiersState::ALT, alt);
++        modifiers.set(ModifiersState::SUPER, meta);
++        if std::mem::replace(&mut self.modifiers, modifiers) != modifiers {
++            callback(
++                event::Event::WindowEvent {
++                    window_id: window::WindowId(WindowId),
++                    event: event::WindowEvent::ModifiersChanged(modifiers.into()),
++                },
++                self.window_target(),
++            );
++        }
++    }
++
+     fn handle_input_event<F>(
+         &mut self,
+         android_app: &AndroidApp,
+@@ -434,11 +528,14 @@
+                         input_status = InputStatus::Unhandled
+                     },
+                     keycode => {
+-                        let state = match key.action() {
+-                            KeyAction::Down => event::ElementState::Pressed,
+-                            KeyAction::Up => event::ElementState::Released,
+-                            _ => event::ElementState::Released,
++                        let action = u32::from(key.action());
++                        let state = match key_action::pressed(action) {
++                            Some(true) => event::ElementState::Pressed,
++                            Some(false) => event::ElementState::Released,
++                            None => return InputStatus::Unhandled,
+                         };
++                        let cancelled = key_action::is_cancelled(action, key_event_flags(key));
++                        self.update_modifiers(key.meta_state().0, callback);
+ 
+                         let key_char = keycodes::character_map_and_combine_key(
+                             android_app,
+@@ -464,7 +561,7 @@
+                                     location: keycodes::to_location(keycode),
+                                     repeat: key.repeat_count() > 0,
+                                     text,
+-                                    platform_specific: KeyEventExtra {},
++                                    platform_specific: KeyEventExtra { cancelled },
+                                 },
+                                 is_synthetic: false,
+                             },
+diff -ruN -x .cargo-ok -x Cargo.lock a/src/platform_impl/android/surface_size.rs b/src/platform_impl/android/surface_size.rs
+--- a/src/platform_impl/android/surface_size.rs	1969-12-31 21:00:00
++++ b/src/platform_impl/android/surface_size.rs	2026-12-20 22:31:55
+@@ -0,0 +1,142 @@
++//! Seguimiento del tamaño de la superficie ya notificado a la aplicación.
++//!
++//! `android.app.NativeActivity` no avisa de todos los cambios de tamaño. Su
++//! `onSurfaceChanged_native` compara el `ANativeWindow` con `lastWindowWidth` y
++//! `lastWindowHeight`, que solo escribe cuando la ventana nativa es nueva: si la misma
++//! ventana vuelve a ese tamaño, `onNativeWindowResized` no se llama. Tras `recreate()` la
++//! superficie se conserva y la Activity nueva recibe solo `surfaceChanged`, que guarda el
++//! tamaño de ese momento; cada vuelta a esa orientación queda sin notificar.
++//!
++//! El valor de referencia es siempre el tamaño vivo del `ANativeWindow`; aquí solo se decide
++//! si hace falta un `Resized`. El módulo no depende de Android para poder probarse en
++//! escritorio (`engine/src/lib.rs` lo incluye en sus tests).
++
++/// Último tamaño físico, en píxeles, que la aplicación conoce de la ventana nativa actual.
++#[derive(Debug, Default)]
++pub(crate) struct SurfaceSizeTracker {
++    known: Option<(u32, u32)>,
++}
++
++impl SurfaceSizeTracker {
++    /// Ventana nativa nueva: la aplicación lee su tamaño al recibir `Resumed`.
++    pub(crate) fn window_created(&mut self, live: Option<(u32, u32)>) {
++        self.known = live.filter(is_usable);
++    }
++
++    /// La ventana nativa deja de existir.
++    pub(crate) fn window_destroyed(&mut self) {
++        self.known = None;
++    }
++
++    /// Tamaño que hay que notificar, si procede.
++    ///
++    /// Con `reported` (el sistema avisó de un resize) notifica siempre que haya un tamaño
++    /// utilizable. Sin él, solo si el tamaño vivo difiere del último conocido. Los tamaños
++    /// nulos son transitorios: ni se notifican ni se recuerdan.
++    pub(crate) fn observe(
++        &mut self,
++        live: Option<(u32, u32)>,
++        reported: bool,
++    ) -> Option<(u32, u32)> {
++        let live = live.filter(is_usable)?;
++        if !reported && self.known == Some(live) {
++            return None;
++        }
++        self.known = Some(live);
++        Some(live)
++    }
++}
++
++fn is_usable(size: &(u32, u32)) -> bool {
++    size.0 > 0 && size.1 > 0
++}
++
++#[cfg(test)]
++mod tests {
++    use super::SurfaceSizeTracker;
++
++    const PORT: Option<(u32, u32)> = Some((1080, 2400));
++    const LAND: Option<(u32, u32)> = Some((2400, 1080));
++
++    fn created(size: Option<(u32, u32)>) -> SurfaceSizeTracker {
++        let mut tracker = SurfaceSizeTracker::default();
++        tracker.window_created(size);
++        tracker
++    }
++
++    /// Reproduce a `onSurfaceChanged_native` tras `recreate()`: solo hay aviso si el tamaño
++    /// difiere del que tenía la ventana al crearse. Antes, la vuelta al tamaño inicial se perdía.
++    #[test]
++    fn rotaciones_tras_recrear_se_notifican_desde_ambas_orientaciones() {
++        for (initial, other) in [(PORT, LAND), (LAND, PORT)] {
++            let mut tracker = created(initial);
++            for turn in 0..10 {
++                let live = if turn % 2 == 0 { other } else { initial };
++                let reported = live != initial;
++                let mut delivered = Vec::new();
++                if reported {
++                    delivered.extend(tracker.observe(live, true));
++                }
++                // ContentRectChanged y RedrawNeeded llegan siempre.
++                delivered.extend(tracker.observe(live, false));
++                delivered.extend(tracker.observe(live, false));
++                assert_eq!(delivered, [live.unwrap()], "giro {turn}");
++            }
++        }
++    }
++
++    #[test]
++    fn eventos_sin_cambio_de_tamano_no_notifican() {
++        // Densidad, teclado, content rect o redibujado con la superficie igual.
++        let mut tracker = created(PORT);
++        for _ in 0..5 {
++            assert_eq!(tracker.observe(PORT, false), None);
++        }
++    }
++
++    #[test]
++    fn evento_previo_al_cambio_no_consume_el_aviso() {
++        // `ConfigChanged` llega con el tamaño antiguo todavía vigente.
++        let mut tracker = created(PORT);
++        assert_eq!(tracker.observe(PORT, false), None);
++        assert_eq!(tracker.observe(LAND, false), LAND);
++    }
++
++    #[test]
++    fn resize_del_sistema_se_entrega_aunque_el_tamano_coincida() {
++        let mut tracker = created(PORT);
++        assert_eq!(tracker.observe(PORT, true), PORT);
++    }
++
++    #[test]
++    fn tamanos_nulos_o_sin_ventana_no_notifican_ni_se_recuerdan() {
++        let mut tracker = created(PORT);
++        for live in [None, Some((0, 0)), Some((0, 2400)), Some((1080, 0))] {
++            assert_eq!(tracker.observe(live, true), None);
++            assert_eq!(tracker.observe(live, false), None);
++        }
++        assert_eq!(tracker.observe(PORT, false), None);
++        assert_eq!(tracker.observe(LAND, false), LAND);
++        // Ventana creada todavía sin tamaño: el primero válido se notifica.
++        assert_eq!(created(Some((0, 0))).observe(PORT, false), PORT);
++    }
++
++    #[test]
++    fn cambio_en_pausa_se_recupera_al_reanudar() {
++        // En pausa el bucle no consulta el tracker; `Resume` lo hace.
++        let mut tracker = created(PORT);
++        assert_eq!(tracker.observe(LAND, false), LAND);
++        assert_eq!(tracker.observe(LAND, false), None);
++    }
++
++    #[test]
++    fn ventana_nueva_parte_de_su_propio_tamano() {
++        let mut tracker = created(PORT);
++        tracker.window_destroyed();
++        // Evento tardío de la ventana anterior, ya sin ventana nativa.
++        assert_eq!(tracker.observe(None, true), None);
++        tracker.window_created(LAND);
++        assert_eq!(tracker.observe(LAND, false), None);
++        assert_eq!(tracker.observe(PORT, false), PORT);
++    }
++}

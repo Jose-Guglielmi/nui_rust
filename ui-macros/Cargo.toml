@@ -1,0 +1,17 @@
+[package]
+name = "ui-macros"
+version.workspace = true
+edition.workspace = true
+description = "Macro `view!` declarativo para el crate `ui`."
+
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true
+
+[dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+syn = { version = "2", features = ["full", "parsing", "visit", "visit-mut"] }
+ui-view = { path = "../ui-view", features = ["parse"] }

@@ -1,0 +1,9 @@
+// Build raíz del scaffold Android generado por `nui new`.
+//
+// NativeActivity + clases Java del motor (IME/ActionMode): el APK es el `.so`
+// de cargo-ndk, el manifest, los recursos y un classes.dex con las clases de
+// engine/android/java. AGP 8.7 requiere Gradle 8.9+ y JDK 17 (el wrapper fija
+// 8.9 en gradle/wrapper/gradle-wrapper.properties).
+plugins {
+    id("com.android.application") version "8.7.2" apply false
+}

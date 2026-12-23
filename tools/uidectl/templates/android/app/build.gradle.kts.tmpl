@@ -1,0 +1,85 @@
+import java.io.File
+import java.util.Properties
+
+plugins {
+    id("com.android.application")
+}
+
+android {
+    namespace = "{{app_id_gradle}}"
+    compileSdk = 35
+
+    // `nui` pasa -Pnui.icon.res=<dir> cuando el proyecto declara
+    // [package.metadata.nui.icon]. Sin esa propiedad no cambia nada.
+    val nuiIconRes = providers.gradleProperty("nui.icon.res").orNull
+    if (nuiIconRes != null) {
+        sourceSets["main"].res.srcDir(nuiIconRes)
+    }
+
+    defaultConfig {
+        applicationId = "{{app_id_gradle}}"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "0.1.0"
+        // El .so lo produce cargo-ndk en app/src/main/jniLibs/<abi>/.
+        ndk {
+            abiFilters += "{{abi}}"
+        }
+        // El manifest usa ${nuiIcon}; sin icono apunta al recurso del sistema.
+        manifestPlaceholders["nuiIcon"] = if (nuiIconRes != null) {
+            "@mipmap/ic_launcher"
+        } else {
+            "@android:drawable/sym_def_app_icon"
+        }
+    }
+
+    // Clases Java del motor (puente IME + ActionMode). Viven en el checkout de
+    // engine y NO se copian al proyecto; el APK las compila a classes.dex.
+    // La ruta se calcula al generar el proyecto: relativa portable desde
+    // android/ cuando es posible, absoluta explícita si no.
+    sourceSets {
+        getByName("main") {
+            java.srcDir(rootProject.file("{{engine_java_path_kts}}"))
+        }
+    }
+
+    // El código Java del motor usa sintaxis Java 8.
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
+
+    // Firma release opcional: `nui` pasa -Pnui.signing.properties=<ruta> con
+    // storeFile, storePassword, keyAlias y keyPassword. Sin esa propiedad (o
+    // sin el archivo) release queda sin firmar, como antes.
+    val nuiSigningProperties: File? = project.providers
+        .gradleProperty("nui.signing.properties")
+        .orNull
+        ?.let { project.file(it) }
+        ?.takeIf { it.isFile }
+    if (nuiSigningProperties != null) {
+        val signingFile = nuiSigningProperties
+        signingConfigs {
+            create("release") {
+                val props = Properties()
+                signingFile.inputStream().use { props.load(it) }
+                storeFile = project.file(props.getProperty("storeFile"))
+                storePassword = props.getProperty("storePassword")
+                keyAlias = props.getProperty("keyAlias")
+                keyPassword = props.getProperty("keyPassword")
+            }
+        }
+    }
+
+    // hasCode=true: el DEX solo contiene las clases Java del motor; no hay
+    // AndroidX ni AARs. Minify desactivado en release.
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            if (nuiSigningProperties != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+    }
+}

@@ -1,0 +1,89 @@
+//! App mínima generada por `nui new`.
+//!
+//! Usa la composición imperativa del framework `ui` sobre `engine` con los
+//! builders recomendados de `UiContext`: los nodos se montan UNA vez y el
+//! motor hace layout/paint incremental. Editá `build_ui` para empezar tu
+//! propia pantalla.
+
+use engine::color::srgb_rgba_from_hex;
+use engine::taffy::prelude::{FlexDirection, Style};
+use engine::tree::{Paint, WidgetTree};
+use engine::{EngineConfig, StyleHelpers};
+use ui::scope::Scope;
+use ui::UiContext;
+
+/// Fondo de la ventana.
+const BG: u32 = 0x10_14_1E;
+/// Fondo de la tarjeta.
+const CARD: u32 = 0x1E_26_38;
+/// Color del texto principal.
+const TEXT: u32 = 0xF5_F7_FA;
+/// Color del texto secundario.
+const MUTED: u32 = 0x9A_A6_BA;
+
+/// Monta la pantalla de ejemplo (raíz centrada + tarjeta con dos textos).
+fn build_ui(tree: &mut WidgetTree, retained: &std::rc::Rc<std::cell::RefCell<Option<Scope>>>) {
+    let scope = Scope::new();
+    *retained.borrow_mut() = Some(scope.clone());
+
+    // La raíz no tiene padre visual: se crea directamente en el árbol y se
+    // registra en el `Scope`, igual que el shell de los demos. Los builders
+    // montan la tarjeta y los textos debajo de ella.
+    let root = tree.create_widget(
+        None,
+        Style {
+            flex_direction: FlexDirection::Column,
+            ..Style::default()
+        }
+        .center()
+        .pad_all(24.0),
+        Paint::Solid {
+            color: srgb_rgba_from_hex(BG, 1.0),
+        },
+    );
+    let _ = scope
+        .own_in(tree, root)
+        .expect("scope vinculado al árbol");
+
+    let mut ui = UiContext::new(tree, &scope, root).expect("la raíz recién creada es válida");
+    let _card = ui
+        .column()
+        .padding(20.0)
+        .background(srgb_rgba_from_hex(CARD, 1.0))
+        .radius(16.0)
+        .children(|ui| {
+            let _title = ui
+                .text({{title_rust_literal}})
+                .font_size(26.0)
+                .color(srgb_rgba_from_hex(TEXT, 1.0))
+                .shrink(0.0)
+                .mount();
+            let _hint = ui
+                .text("Editá src/ui.rs para empezar")
+                .font_size(14.0)
+                .color(srgb_rgba_from_hex(MUTED, 1.0))
+                .margin_top(8.0)
+                .shrink(0.0)
+                .mount();
+        });
+}
+
+/// Configuración del motor: la comparten el binario desktop y Android.
+#[must_use]
+pub fn demo_config() -> EngineConfig {
+    let retained = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let retained_for_build = retained.clone();
+    let retained_for_frame = retained.clone();
+    let mut config = EngineConfig {
+        title: {{title_rust_literal}}.to_string(),
+        clear_color: srgb_rgba_from_hex(BG, 1.0),
+        build_ui: Some(Box::new(move |tree| build_ui(tree, &retained_for_build))),
+        on_frame: Some(Box::new(move |_, _| {
+            let _ = retained_for_frame.borrow();
+            false
+        })),
+        ..EngineConfig::default()
+    };
+    ui::hot::install(&mut config);
+    config
+}

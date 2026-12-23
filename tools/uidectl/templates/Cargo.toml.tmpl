@@ -1,0 +1,47 @@
+# Proyecto independiente generado por `nui new`.
+# Las dependencias engine/ui son rutas ABSOLUTAS al checkout de la biblioteca.
+# Si movés la biblioteca, editá estas rutas o regenerá el proyecto con
+# `--engine <ruta>` y `--ui <ruta>`.
+
+[package]
+name = "{{package_name_toml}}"
+version = "0.1.0"
+edition = "2024"
+description = "App de ejemplo generada por nui new."
+
+# Icono de la app. `nui` genera AppIcon.icns para macOS y los mipmaps
+# adaptativos para Android. Cambiá `source` por tu propio PNG cuadrado.
+[package.metadata.nui.icon]
+source = "assets/icon.png"
+background = "#2350B4"
+
+# Firma Android custom opcional. La ruta relativa se resuelve desde este
+# proyecto; las contraseñas NUNCA se guardan en Cargo.toml y se leen desde
+# NUI_KEYSTORE_PASSWORD / NUI_KEY_PASSWORD.
+# [package.metadata.nui.signing]
+# keystore = "release/upload.jks"
+# key_alias = "upload"
+
+[lib]
+name = "{{lib_name_toml}}"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "{{package_name_toml}}"
+path = "src/main.rs"
+
+[dependencies]
+engine = { path = "{{engine_path_toml}}" }
+ui = { path = "{{ui_path_toml}}" }
+
+[workspace]
+resolver = "3"
+
+# Perfil release optimizado para APK/AAB: símbolos fuera, LTO total y un único codegen
+# unit para que el enlazador descarte más código. Se omite `panic = "abort"`
+# a propósito: el engine usa `catch_unwind` y necesita unwinding.
+[profile.release]
+strip = "symbols"
+lto = "fat"
+codegen-units = 1
+opt-level = 3

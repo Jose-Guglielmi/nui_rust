@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- API 30+: always — invade los cuatro bordes. En Android 15 (API 35+)
+         el edge-to-edge es forzado y los insets los lee el engine
+         (android_insets.rs → SafeAreaStore → safe area del frame).
+         Sin `.Fullscreen`: barra de estado visible. -->
+    <style name="AppTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowLayoutInDisplayCutoutMode">always</item>
+    </style>
+</resources>

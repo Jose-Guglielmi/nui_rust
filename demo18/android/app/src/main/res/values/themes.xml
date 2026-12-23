@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Base (API 26/27): sin atributo de cutout (no existe < API 27).
+         Sin `.Fullscreen`: barra de estado visible; la safe area del engine acomoda. -->
+    <style name="AppTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+    </style>
+</resources>

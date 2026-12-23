@@ -1,0 +1,84 @@
+# {{name_md}}
+
+Proyecto Cargo independiente generado por `nui new`.
+
+- Paquete Cargo: `{{name_md}}`
+- applicationId Android: `{{app_id_md}}`
+- `android.app.lib_name`: `{{lib_name_md}}`
+- Icono: `assets/icon.png` (`[package.metadata.nui.icon]`)
+- Ubicación: {{project_path_sh}}
+
+## Escritorio
+
+Los comandos usan quoting POSIX (macOS/Linux), no `cmd.exe` de Windows.
+
+```bash
+cargo run --manifest-path {{cargo_manifest_sh}}
+nui build -mac
+nui build -mac --release
+nui install -mac
+nui install -mac {{project_path_sh}}
+```
+
+El bundle release se firma ad-hoc por defecto. Para Developer ID, definí
+`NUI_MAC_SIGN_IDENTITY` con una identidad del llavero (codesign usa hardened
+runtime y timestamp). La notarización se hace por separado y requiere red;
+`tools/uidectl/README.md` documenta el flujo.
+
+## Android
+
+El scaffold Android vive en `android/` (Activity
+`com.thinkly.engine.android.ActionModeNativeActivity`, `hasCode=true`). El APK
+incluye un `classes.dex` con las clases Java del motor (`engine/android/java`,
+añadido como source set) y el `.so` del crate.
+
+```bash
+nui doctor
+nui doctor --project {{project_path_sh}}
+nui sync android
+nui build
+nui build {{project_path_sh}}
+nui install -android
+nui install -android {{project_path_sh}}
+nui install -android --debug
+nui install -android --apk
+```
+
+`nui build` produce un APK debug. `nui build --release` ejecuta
+`assembleRelease` + `bundleRelease` y produce un APK firmado y un AAB firmado;
+`nui install -android` compila, instala y abre la app
+(`--apk` solo genera los artefactos); `nui install -mac` ejecuta la app de
+escritorio. `nui new` NO instala SDK/NDK/JDK ni ejecuta
+Cargo/Gradle: el proyecto queda generado, pero compilar/instalar requiere el
+entorno Android preparado.
+
+### Publicar un release Android
+
+Por defecto, `nui build --release` usa el keystore estable autogenerado en
+`~/.nui/release.jks`. Para usar uno propio, se puede configurar el path y alias
+en `[package.metadata.nui.signing]` (ruta relativa al proyecto) y proporcionar
+las contraseñas mediante `NUI_KEYSTORE_PASSWORD` y `NUI_KEY_PASSWORD`, o pasar
+todo por `NUI_KEYSTORE`, `NUI_KEYSTORE_PASSWORD`, `NUI_KEY_ALIAS` y
+`NUI_KEY_PASSWORD`. El entorno tiene precedencia sobre los metadatos. No
+guardes contraseñas ni keystores en el repositorio. `nui` crea las propiedades
+Gradle custom en un archivo temporal privado y lo borra al terminar. Las rutas
+relativas de `NUI_KEYSTORE` también se resuelven desde el directorio del proyecto.
+
+Los resultados release son `android/app/build/outputs/apk/release/app-release.apk`
+y `android/app/build/outputs/bundle/release/app-release.aab`. En una máquina
+sin red, Gradle debe tener precargados su distribución y todos los plugins y
+dependencias Android; el wrapper puede necesitar descargarlos la primera vez.
+Antes de publicar, reemplazá `{{app_id_md}}` por el applicationId definitivo y
+subí `versionCode` en `android/app/build.gradle.kts` para cada versión. No
+cambies el applicationId ni la clave de firma después de distribuir la app.
+
+## Dependencias
+
+`Cargo.toml` enlaza la biblioteca por rutas absolutas:
+
+- `engine`: {{engine_path_sh}}
+- `ui`: {{ui_path_sh}}
+
+Si movés el checkout de la biblioteca, editá esas rutas en `Cargo.toml` (o
+creá otro proyecto con `nui new mi-app --engine <ruta> --ui <ruta>` desde la
+carpeta deseada).
