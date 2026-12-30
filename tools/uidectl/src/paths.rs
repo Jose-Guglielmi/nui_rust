@@ -36,8 +36,14 @@ fn strip_verbatim(path: &str) -> Option<&str> {
 
 /// Sin el prefijo, Windows recorta puntos y espacios finales y reserva nombres.
 fn is_plain_name(name: &str) -> bool {
+    !is_windows_reserved(name) && !name.ends_with(['.', ' '])
+}
+
+/// Nombres de dispositivos de Windows (`CON`, `nul.txt`, `COM1`…): no sirven
+/// para archivos ni carpetas.
+pub(crate) fn is_windows_reserved(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default().trim_end();
-    let reserved = ["CON", "PRN", "AUX", "NUL"]
+    ["CON", "PRN", "AUX", "NUL"]
         .iter()
         .any(|word| stem.eq_ignore_ascii_case(word))
         || (stem.len() == 4
@@ -45,8 +51,7 @@ fn is_plain_name(name: &str) -> bool {
             && ["COM", "LPT"]
                 .iter()
                 .any(|word| stem[..3].eq_ignore_ascii_case(word))
-            && stem.as_bytes()[3].is_ascii_digit());
-    !reserved && !name.ends_with(['.', ' '])
+            && stem.as_bytes()[3].is_ascii_digit())
 }
 
 #[cfg(test)]

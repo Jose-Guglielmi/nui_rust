@@ -474,7 +474,9 @@ def buscar_sdk():
     habitual = Path.home() / ("Library/Android/sdk" if SISTEMA == "macos" else "Android/Sdk")
     lugares = [habitual]
     if SISTEMA == "windows" and os.environ.get("LOCALAPPDATA"):
-        lugares.append(Path(os.environ["LOCALAPPDATA"]) / "Android/Sdk")
+        lugares.insert(0, Path(os.environ["LOCALAPPDATA"]) / "Android/Sdk")
+    if SISTEMA == "windows":
+        lugares.append(Path.home() / "android-sdk")
     for lugar in lugares:
         if lugar.is_dir():
             return lugar, malas[0] if malas else None
@@ -491,6 +493,18 @@ def version_jdk(casa):
     return int(hallado.group(1)) if hallado else None
 
 
+def jdks_de_windows():
+    """Los JDK de `Program Files`, primero el compatible más cercano a 17. Igual que `nui`."""
+    programas = os.environ.get("ProgramFiles")
+    hallados = []
+    for marca in ("Eclipse Adoptium", "Java", "Microsoft", "Zulu") if programas else ():
+        for java in (Path(programas) / marca).glob("*/bin/java.exe"):
+            mayor = version_jdk(java.parents[1])
+            if mayor and JDK_MINIMO <= mayor <= JDK_MAXIMO:
+                hallados.append((mayor, str(java.parents[1])))
+    return [ruta for _, ruta in sorted(hallados)]
+
+
 def buscar_jdk():
     """[(ruta, versión, origen)] sin repetir. JAVA_HOME va primero."""
     lugares = [(os.environ.get("JAVA_HOME"), "JAVA_HOME")]
@@ -503,6 +517,8 @@ def buscar_jdk():
         lugares += [(f"/opt/homebrew/{casa}", "Homebrew"), (f"/usr/local/{casa}", "Homebrew")]
         lugares.append(("/Applications/Android Studio.app/Contents/jbr/Contents/Home",
                         "Android Studio"))
+    if SISTEMA == "windows":
+        lugares += [(ruta, "Program Files") for ruta in jdks_de_windows()]
     java = shutil.which("java")
     if java and SISTEMA != "macos":
         lugares.append((str(Path(java).resolve().parents[1]), "PATH"))

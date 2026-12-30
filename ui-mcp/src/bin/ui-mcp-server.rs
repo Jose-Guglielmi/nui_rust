@@ -346,13 +346,36 @@ impl ServerState {
     }
 
     /// Ataja (`req`, envío, ack) con el viewer vivo.
-    fn roundtrip(&mut self, make: impl FnOnce(u64) -> ToViewer) -> Result<FromViewer, ToolError> {
-        self.ensure_viewer()?;
-        let req = self.next_req();
-        let command = make(req);
-        let viewer = self.viewer.as_mut().ok_or(ToolError::Died)?;
-        viewer.send(&command)?;
-        viewer.wait_ack(req)
+    ///
+    /// El viewer cierra sus pipes un instante antes de que `try_wait` lo dé por
+    /// terminado (se nota en Windows). Por eso, si murió se descarta acá mismo,
+    /// y si el pipe ya estaba cerrado al escribir se relanza y se reintenta una
+    /// vez: ese comando no llegó a procesarse.
+    fn roundtrip(&mut self, make: impl Fn(u64) -> ToViewer) -> Result<FromViewer, ToolError> {
+        let mut retried = false;
+        loop {
+            self.ensure_viewer()?;
+            let req = self.next_req();
+            let command = make(req);
+            let viewer = self.viewer.as_mut().ok_or(ToolError::Died)?;
+            let result = viewer.send(&command).and_then(|()| viewer.wait_ack(req));
+            let closed = matches!(
+                &result,
+                Err(ToolError::Write(error)) if error.kind() == io::ErrorKind::BrokenPipe
+            );
+            if closed || matches!(result, Err(ToolError::Died)) {
+                // `Drop` lo mata y lo reapea.
+                self.viewer = None;
+            }
+            if !closed {
+                return result;
+            }
+            // Apagar un viewer que ya no está es un éxito, no un relanzamiento.
+            if retried || matches!(command, ToViewer::Shutdown { .. }) {
+                return Err(ToolError::Died);
+            }
+            retried = true;
+        }
     }
 }
 
