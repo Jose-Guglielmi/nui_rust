@@ -28613,23 +28613,22 @@ mod tests {
         // Los spans de texto salen trasladados y con el clip del contenedor.
         // El culling omite los items totalmente fuera (incluido el 0, que en
         // el fondo del scroll queda muy por encima del viewport): el primer
-        // span emitido es el primer item cuyo bounds + margen de glyphs cruza
-        // el borde superior del clip.
+        // span debe pasar ambos filtros: caja del widget y líneas visibles.
+        // Las métricas de la fuente del sistema pueden separar esos cortes.
         let scroll_y = tree.scroll_offset(list)[1];
         let first_emitted_y = tree
             .children(list)
             .iter()
             .find_map(|&item| {
                 let layout = tree.layout(item)?;
-                let measured = tree
-                    .widget_data(item)
-                    .text_cache
-                    .as_ref()?
-                    .layout
-                    .measured_size();
-                let height = layout.size.height.max(measured.height);
+                let text = &tree.widget_data(item).text_cache.as_ref()?.layout;
+                let height = layout.size.height.max(text.measured_size().height);
                 let y = layout.location.y - scroll_y;
-                (y + height + WidgetTree::text_paint_cull_margin(16.0) > 0.0).then_some(y)
+                if y + height + WidgetTree::text_paint_cull_margin(16.0) <= 0.0 {
+                    return None;
+                }
+                let lines = text.scene_spans_visible([0.0, y], [1.0; 4], Some((-y, 200.0 - y)));
+                (!lines.is_empty()).then_some(y)
             })
             .expect("algún item cae dentro del viewport");
         let first_y = scene.text_spans()[0].origin[1];

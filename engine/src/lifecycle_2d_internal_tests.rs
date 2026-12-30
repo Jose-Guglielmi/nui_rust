@@ -173,23 +173,28 @@ fn w4_100_ciclos_dueno_muerto_vs_dueno_vivo() {
 // B — bindings
 // ---------------------------------------------------------------------------
 
-/// Espera acotada del escenario de concurrencia: si el hilo no termina en
-/// 10 s, el test falla con un mensaje claro en vez de quedar colgado.
-fn con_watchdog(nombre: &str, escenario: impl FnOnce() + Send + 'static) {
+/// En Windows, crear 200 hilos puede tomar más de 10 s bajo carga. El
+/// watchdog conserva el plazo de 10 s sin progreso entre ciclos completos.
+/// En otros hosts sigue cubriendo la duración total del escenario.
+fn con_watchdog(nombre: &str, escenario: impl FnOnce(&dyn Fn()) + Send + 'static) {
     let (tx, rx) = mpsc::channel();
     let hilo = std::thread::spawn(move || {
-        escenario();
-        let _ = tx.send(());
+        escenario(&|| {
+            if cfg!(windows) {
+                let _ = tx.send(());
+            }
+        });
+        // Mantener el canal abierto hasta que termine el escenario.
+        drop(tx);
     });
-    match rx.recv_timeout(Duration::from_secs(10)) {
-        Ok(()) => {
-            hilo.join().expect("el escenario no debe entrar en pánico");
-        }
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!("posible deadlock en {nombre}"),
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            hilo.join().expect("el escenario entró en pánico");
+    loop {
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(()) => continue,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("posible deadlock en {nombre}"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
+    hilo.join().expect("el escenario no debe entrar en pánico");
 }
 
 /// Hilo cancelador: espera la barrera y cancela el handle, informando el
@@ -535,7 +540,7 @@ fn b1_viii_cancelacion_con_lote_extraido() {
 
 #[test]
 fn b1_ix_concurrencia_cancel_vs_apply() {
-    con_watchdog("b1_ix_concurrencia_cancel_vs_apply", || {
+    con_watchdog("b1_ix_concurrencia_cancel_vs_apply", |avanzar| {
         let hub = nuevo_hub();
         let runtime = StateRuntime::with_hub(Arc::clone(&hub));
 
@@ -602,6 +607,7 @@ fn b1_ix_concurrencia_cancel_vs_apply() {
                 "v0",
                 "cancel antes de run_job ⇒ no se aplica (ciclo {ciclo})"
             );
+            avanzar();
         }
         println!("METRIC escenario=b1_ix ciclos=100 cancel_before_apply=true");
     });
