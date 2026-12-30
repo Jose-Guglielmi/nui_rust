@@ -287,7 +287,7 @@ pub fn parse_package(json: &str, requested_manifest: &Path) -> Result<PackageMet
 
 /// Normaliza una ruta para compararla con las rutas que emite cargo.
 fn normalize_path(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    crate::paths::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Convierte un array JSON de strings en `Vec<&str>` (ignora otros tipos).

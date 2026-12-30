@@ -35,8 +35,8 @@ En un sistema sin probar, decilo antes de empezar y ejecutá
 - `nui dev` y `nui build mac` se pensaron para macOS y Android. En Windows empezá con
   `cargo run`.
 - `engine::storage_dir` da error: para guardar datos, la app elige la carpeta.
-- La CLI busca el SDK de Android en `ANDROID_HOME`. Android Studio lo instala en
-  `%LOCALAPPDATA%\Android\Sdk`: definí la variable con esa ruta.
+- El SDK de Android se busca en `ANDROID_HOME`, `%LOCALAPPDATA%\Android\Sdk` (Android
+  Studio), `~\Android\Sdk` y `~\android-sdk`. El JDK, en `JAVA_HOME` y `Program Files`.
 
 ## Linux
 

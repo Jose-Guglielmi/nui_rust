@@ -170,7 +170,7 @@ impl Snapshot {
     /// calculadas para Gradle sean estables aunque el CWD/temp use symlinks
     /// (`/tmp` → `/private/tmp` en macOS).
     pub fn load(root: &Path) -> Snapshot {
-        let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let root = crate::paths::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let mut errors = Vec::new();
         let cargo_path = root.join("Cargo.toml");
         let gradle_path = root.join("android/app/build.gradle.kts");
@@ -218,7 +218,7 @@ impl Snapshot {
         match &cargo.engine {
             Some(Dependency::Path(raw)) => {
                 let candidate = self.root.join(raw);
-                let canonical = fs::canonicalize(&candidate).map_err(|e| {
+                let canonical = crate::paths::canonicalize(&candidate).map_err(|e| {
                     format!(
                         "la dependencia engine apunta a '{}', que no se pudo \
                          resolver: {e}",
@@ -269,7 +269,7 @@ impl Snapshot {
             return false;
         };
         let android = self.root.join("android");
-        let Some(expected) = fs::canonicalize(engine_java).ok() else {
+        let Some(expected) = crate::paths::canonicalize(engine_java).ok() else {
             return false;
         };
         main_java_src_dirs(gradle_text).iter().any(|raw| {
@@ -279,7 +279,7 @@ impl Snapshot {
             } else {
                 android.join(candidate)
             };
-            fs::canonicalize(candidate)
+            crate::paths::canonicalize(candidate)
                 .map(|actual| actual == expected)
                 .unwrap_or(false)
         })
@@ -345,6 +345,18 @@ pub fn relative_path(target: &Path, base: &Path) -> Option<PathBuf> {
 /// carpeta de usuarios, una relativa atravesaría todo el disco sin ganar
 /// portabilidad y se rompería al mover la app sola: queda la absoluta.
 pub fn portable_path(target: &Path, base: &Path) -> PathBuf {
+    let path = link_path(target, base);
+    // Cargo y Gradle admiten / en Windows. No interpretar escapes TOML/Kotlin.
+    #[cfg(windows)]
+    if let Some(text) = path.to_str()
+        && !text.starts_with(r"\\?\")
+    {
+        return PathBuf::from(text.replace('\\', "/"));
+    }
+    path
+}
+
+fn link_path(target: &Path, base: &Path) -> PathBuf {
     let shared = target
         .components()
         .zip(base.components())
@@ -1955,7 +1967,10 @@ resolver = "3"
 
         let snapshot = Snapshot::load(&root);
         let java_dir = snapshot.engine_java_dir().expect("engine java");
-        assert_eq!(java_dir, fs::canonicalize(&java_root).expect("canonical"));
+        assert_eq!(
+            java_dir,
+            crate::paths::canonicalize(&java_root).expect("canonical")
+        );
         // Desde app/android, `../engine/android/java` resuelve a root/engine.
         assert!(snapshot.source_set_matches(&java_dir));
         assert_eq!(

@@ -25,3 +25,7 @@ ui-view = { path = "../../ui-view", features = ["parse"] }
 syn = { version = "2", features = ["full", "parsing", "visit", "visit-mut"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 quote = "1"
+
+[target.'cfg(windows)'.dependencies]
+getrandom = "0.3.4"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Console", "Win32_Storage_FileSystem", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Threading"] }

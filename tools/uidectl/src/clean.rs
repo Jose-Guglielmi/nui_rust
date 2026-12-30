@@ -127,23 +127,13 @@ pub struct Outcome {
     pub errors: Vec<String>,
 }
 
-/// Reúne los datos del proyecto. `ps` es imprescindible: sin él no se puede
-/// saber si algo está en uso.
+/// Reúne los datos del proyecto. La lista de procesos es imprescindible: sin
+/// ella no se puede saber si algo está en uso.
 pub fn facts(root: &Path, metadata: &PackageMetadata) -> Result<Facts, String> {
-    let root = fs::canonicalize(root)
+    let root = crate::paths::canonicalize(root)
         .map_err(|e| format!("no se pudo abrir la carpeta '{}': {e}", root.display()))?;
-    let workspace = fs::canonicalize(&metadata.workspace_root)
+    let workspace = crate::paths::canonicalize(&metadata.workspace_root)
         .unwrap_or_else(|_| metadata.workspace_root.clone());
-    let output = Command::new("ps")
-        .args(["-A", "-o", "command="])
-        .output()
-        .map_err(|e| format!("no se pudo comprobar si hay compilaciones en marcha (`ps`): {e}"))?;
-    if !output.status.success() {
-        return Err(
-            "no se pudo comprobar si hay compilaciones en marcha (`ps` falló); no se borra nada."
-                .to_string(),
-        );
-    }
     Ok(Facts {
         shared: workspace != root || metadata.workspace_members > 1,
         root,
@@ -151,11 +141,53 @@ pub fn facts(root: &Path, metadata: &PackageMetadata) -> Result<Facts, String> {
         package: metadata.name.clone(),
         bins: metadata.bins.clone(),
         lib: metadata.lib_target.clone(),
-        processes: String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(str::to_string)
-            .collect(),
+        processes: running_processes()?,
     })
+}
+
+/// Líneas de comando de los procesos en marcha.
+fn running_processes() -> Result<Vec<String>, String> {
+    let (tool, mut command) = process_list_command();
+    let output = command.output().map_err(|e| {
+        format!("no se pudo comprobar si hay compilaciones en marcha (`{tool}`): {e}")
+    })?;
+    let processes: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    // Siempre hay procesos: una lista vacía es un fallo, no «nada en uso».
+    if !output.status.success() || processes.is_empty() {
+        return Err(format!(
+            "no se pudo comprobar si hay compilaciones en marcha (`{tool}` falló); no se borra nada."
+        ));
+    }
+    Ok(processes)
+}
+
+#[cfg(not(windows))]
+fn process_list_command() -> (&'static str, Command) {
+    let mut command = Command::new("ps");
+    command.args(["-A", "-o", "command="]);
+    ("ps", command)
+}
+
+/// Windows no trae `ps`. Cada línea es `ejecutable<TAB>línea de comando`. Los
+/// procesos de otros usuarios pueden no informar ninguno de los dos: queda el
+/// nombre.
+#[cfg(windows)]
+fn process_list_command() -> (&'static str, Command) {
+    const SCRIPT: &str = "$ErrorActionPreference='Stop';\
+        [Console]::OutputEncoding=New-Object Text.UTF8Encoding $false;\
+        Get-CimInstance Win32_Process | ForEach-Object {\
+        $e=$_.ExecutablePath; if(-not $e){$e=$_.Name};\
+        ($e+\"`t\"+$_.CommandLine) -replace '[\\r\\n]+',' ' }";
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let mut command =
+        Command::new(Path::new(&root).join("System32/WindowsPowerShell/v1.0/powershell.exe"));
+    command.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]);
+    ("powershell", command)
 }
 
 /// Calcula el alcance sin borrar nada.
@@ -424,7 +456,7 @@ impl Plan {
         let mut usage = Usage::default();
         let device = fs::symlink_metadata(&self.root)
             .ok()
-            .map(|meta| device(&meta));
+            .and_then(|meta| device_at(&self.root, &meta));
         for item in &self.items {
             match fs::symlink_metadata(&item.path) {
                 Ok(meta) if meta.is_dir() => {
@@ -447,7 +479,8 @@ impl Plan {
 /// ¿`dir` sigue siendo una ruta real (sin enlaces) dentro de `root`?
 fn inside(dir: Option<&Path>, root: &Path) -> bool {
     dir.is_some_and(|dir| {
-        dir.starts_with(root) && fs::canonicalize(dir).is_ok_and(|canonical| canonical == dir)
+        dir.starts_with(root)
+            && crate::paths::canonicalize(dir).is_ok_and(|canonical| canonical == dir)
     })
 }
 
@@ -462,8 +495,8 @@ fn remove_tree(
         outcome.kept.push(dir.to_path_buf());
         return;
     }
-    let same_device =
-        fs::symlink_metadata(dir).is_ok_and(|meta| Some(device(&meta)) == root_device);
+    let same_device = fs::symlink_metadata(dir)
+        .is_ok_and(|meta| root_device.is_some() && device_at(dir, &meta) == root_device);
     if !same_device {
         outcome.kept.push(dir.to_path_buf());
         return;
@@ -485,10 +518,11 @@ fn remove_file(path: &Path, meta: &fs::Metadata, usage: &mut Usage, outcome: &mu
         outcome.kept.push(path.to_path_buf());
         return;
     }
+    let usage_info = usage_at(path, meta);
     match fs::remove_file(path) {
         Ok(()) => {
             outcome.files += 1;
-            usage.add_file(meta);
+            usage.add_file(usage_info);
         }
         Err(e) => outcome.errors.push(format!("{}: {e}", path.display())),
     }
@@ -526,12 +560,11 @@ impl Usage {
                 self.add(&entry);
             }
         } else if meta.is_file() && !is_protected(path) {
-            self.add_file(&meta);
+            self.add_file(usage_at(path, &meta));
         }
     }
 
-    fn add_file(&mut self, meta: &fs::Metadata) {
-        let (id, links, bytes) = file_usage(meta);
+    fn add_file(&mut self, (id, links, bytes): ((u64, u64), u64, u64)) {
         let entry = self.inodes.entry(id).or_insert((0, links, bytes));
         if entry.0 == 0 {
             self.allocated += bytes;
@@ -547,6 +580,24 @@ impl Usage {
             .map(|(_, _, bytes)| bytes)
             .sum()
     }
+}
+
+fn device_at(_path: &Path, _meta: &fs::Metadata) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        crate::win::file_info(_path).map(|i| i.volume)
+    }
+    #[cfg(not(windows))]
+    {
+        Some(device(_meta))
+    }
+}
+fn usage_at(_path: &Path, meta: &fs::Metadata) -> ((u64, u64), u64, u64) {
+    #[cfg(windows)]
+    if let Some(i) = crate::win::file_info(_path) {
+        return ((i.volume, i.index), i.links, meta.len());
+    }
+    file_usage(meta)
 }
 
 #[cfg(unix)]
@@ -568,7 +619,7 @@ fn device(meta: &fs::Metadata) -> u64 {
     meta.dev()
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(windows, unix)))]
 fn device(_meta: &fs::Metadata) -> u64 {
     0
 }
@@ -595,7 +646,7 @@ fn real_dir(path: &Path) -> Option<PathBuf> {
     if !meta.is_dir() {
         return None;
     }
-    fs::canonicalize(path).ok()
+    crate::paths::canonicalize(path).ok()
 }
 
 /// Toma los bloqueos con los que Cargo marca un perfil en uso.
@@ -632,6 +683,12 @@ fn lock_profile(dir: &Path) -> Result<Vec<File>, String> {
 fn in_use(facts: &Facts, dir: &Path) -> bool {
     let dir = format!("{}/", dir.display());
     let root = facts.root.display().to_string();
+    if cfg!(windows) {
+        return facts
+            .processes
+            .iter()
+            .any(|line| windows_process_uses(line, &dir, &root));
+    }
     let manifest = format!("{root}/Cargo.toml");
     facts.processes.iter().any(|command| {
         let program = command.split_whitespace().next().unwrap_or_default();
@@ -651,12 +708,52 @@ fn in_use(facts: &Facts, dir: &Path) -> bool {
     })
 }
 
-/// Ruta relativa al proyecto, o absoluta si está afuera.
+/// Versión de Windows: las rutas no distinguen mayúsculas, admiten las dos
+/// barras y los programas pueden ir entre comillas y terminar en `.exe`.
+fn windows_process_uses(line: &str, dir: &str, root: &str) -> bool {
+    let plain = |text: &str| text.to_lowercase().replace('\\', "/").replace("//?/", "");
+    let (line, dir, root) = (plain(line), plain(dir), plain(root));
+    // Sin tabulación, el ejecutable es la primera palabra.
+    let (executable, command) = line
+        .split_once('\t')
+        .unwrap_or_else(|| (line.split_whitespace().next().unwrap_or_default(), &line));
+    let program = executable.rsplit('/').next().unwrap_or_default();
+    let program = program.strip_suffix(".exe").unwrap_or(program);
+    let builder = matches!(
+        program,
+        "cargo" | "cargo-ndk" | "rustc" | "nui" | "java" | "gradle"
+    );
+    let arguments = match command.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"').map_or("", |(_, rest)| rest),
+        None => command.split_once(' ').map_or("", |(_, rest)| rest),
+    };
+    // `nui clean <ruta>` nombra el proyecto sin usarlo.
+    let clean = program == "nui" && arguments.split_whitespace().next() == Some("clean");
+    let names_root = command.match_indices(root.as_str()).any(|(at, _)| {
+        let edge = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || c == '"');
+        edge(command[..at].chars().next_back()) && edge(command[at + root.len()..].chars().next())
+    });
+    executable.starts_with(&dir)
+        || (builder
+            && !clean
+            && (command.contains(&dir)
+                || command.contains(&format!("{root}/cargo.toml"))
+                || names_root))
+}
+
+/// Ruta relativa al proyecto, o absoluta si está afuera. Siempre con `/`, que
+/// es lo que espera [`group`].
 fn label(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
+    let label = path
+        .strip_prefix(root)
         .unwrap_or(path)
         .display()
-        .to_string()
+        .to_string();
+    if cfg!(windows) {
+        label.replace('\\', "/")
+    } else {
+        label
+    }
 }
 
 /// Carpeta con la que se resume un elemento: el perfil de Cargo o la salida de
@@ -789,7 +886,7 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("tienda")).expect("crear proyecto");
-        let base = fs::canonicalize(&base).expect("ruta canónica");
+        let base = crate::paths::canonicalize(&base).expect("ruta canónica");
         let root = base.join("tienda");
         for path in BUILT.iter().chain(KEPT) {
             write(&root.join(path), 5000);
@@ -1090,6 +1187,37 @@ mod tests {
     }
 
     #[test]
+    fn procesos_de_windows_en_uso() {
+        let uses =
+            |line: &str| windows_process_uses(line, r"D:\mi app\target\debug/", r"D:\mi app");
+        for line in [
+            "D:\\mi app\\target\\debug\\tienda.exe\t\"D:\\mi app\\target\\debug\\tienda.exe\"",
+            "d:\\MI APP\\target\\debug\\tienda.exe\t",
+            "C:\\r\\cargo.exe\tcargo build --manifest-path \"D:\\mi app\\Cargo.toml\"",
+            "C:\\r\\rustc.exe\t\"C:\\r\\rustc.exe\" --out-dir \"\\\\?\\D:\\mi app\\target\\debug\\deps\"",
+            "C:\\r\\nui.exe\t\"C:\\r\\nui.exe\" dev --project \"D:\\mi app\"",
+        ] {
+            assert!(uses(line), "{line}");
+        }
+        for line in [
+            "C:\\r\\nui.exe\t\"C:\\r\\nui.exe\" clean --project \"D:\\mi app\"",
+            "C:\\e\\code.exe\tcode \"D:\\mi app\\src\\ui.rs\"",
+            "C:\\r\\cargo.exe\tcargo build --manifest-path \"D:\\mi app-otra\\Cargo.toml\"",
+            "Registry\t",
+        ] {
+            assert!(!uses(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn la_lista_de_procesos_incluye_a_este() {
+        let own = std::env::current_exe().expect("exe");
+        let name = own.file_stem().expect("nombre").to_string_lossy();
+        let processes = running_processes().expect("procesos");
+        assert!(processes.iter().any(|line| line.contains(&*name)));
+    }
+
+    #[test]
     fn nombrar_el_proyecto_no_es_usarlo() {
         let mut sandbox = sandbox("sin-uso");
         let root = sandbox.facts.root.display().to_string();
@@ -1165,4 +1293,23 @@ mod tests {
         assert!(locked.join("gen.rs").is_file());
         assert!(!sandbox.facts.target.join("debug/deps").exists());
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_enlaces_duros_cuentan_una_vez() {
+    let dir = std::env::temp_dir().join(format!("nui-usage-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let a = dir.join("original");
+    let b = dir.join("enlace");
+    fs::write(&a, b"nui").unwrap();
+    fs::hard_link(&a, &b).unwrap();
+    let mut usage = Usage::default();
+    usage.add(&a);
+    assert_eq!(usage.allocated, 3);
+    assert_eq!(usage.recoverable(), 0);
+    usage.add(&b);
+    assert_eq!(usage.allocated, 3);
+    assert_eq!(usage.recoverable(), 3);
+    fs::remove_dir_all(dir).unwrap();
 }

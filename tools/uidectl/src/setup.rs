@@ -122,7 +122,11 @@ fn sdkmanager_previsto(env: &Env) -> PathBuf {
     if let Some(sm) = &env.sdkmanager {
         return sm.clone();
     }
-    let sdk = env.sdk.clone().or_else(default_sdk_dir).unwrap_or_default();
+    let sdk = env
+        .sdk
+        .clone()
+        .or_else(crate::env::default_sdk_path)
+        .unwrap_or_default();
     let name = if crate::env::is_windows() {
         "sdkmanager.bat"
     } else {
@@ -132,18 +136,6 @@ fn sdkmanager_previsto(env: &Env) -> PathBuf {
         .join("latest")
         .join("bin")
         .join(name)
-}
-
-/// Ruta por defecto del SDK según plataforma (replica la lógica privada de
-/// `env::default_sdk_path`): `~/Library/Android/sdk` (macOS),
-/// `~/Android/Sdk` (Linux/Windows).
-fn default_sdk_dir() -> Option<PathBuf> {
-    let home = crate::env::home()?;
-    if crate::env::is_mac() {
-        Some(home.join("Library").join("Android").join("sdk"))
-    } else {
-        Some(home.join("Android").join("Sdk"))
-    }
 }
 
 /// ¿Está instalado el target Rust de Android? (`rustup target list --installed`).
@@ -229,8 +221,12 @@ pub fn build_plan(env: &Env, opts: &SetupOptions) -> Vec<PlanItem> {
 
     // 3. JDK 17 (requerido por Gradle/AGP para `gradlew`).
     if env.java_home.is_none() {
-        let hint = "export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home \
-                     (en Intel: /usr/local/opt/...)";
+        let hint = if cfg!(windows) {
+            "winget install EclipseAdoptium.Temurin.17.JDK y configurar JAVA_HOME en Windows"
+        } else {
+            "export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home \
+                     (en Intel: /usr/local/opt/...)"
+        };
         if crate::env::is_mac() {
             plan.push(PlanItem {
                 name: "JDK 17".into(),
@@ -354,11 +350,13 @@ pub fn build_plan(env: &Env, opts: &SetupOptions) -> Vec<PlanItem> {
         } else {
             plan.push(PlanItem {
                 name: "cmdline-tools (manual)".into(),
-                description: format!(
+                description: if cfg!(windows) {
+                    "Descargá commandlinetools-win desde https://developer.android.com/studio#command-line-tools-only e instalá sdkmanager.bat bajo %LOCALAPPDATA%\\Android\\Sdk\\cmdline-tools\\latest\\bin".into()
+                } else { format!(
                     "No hay sdkmanager en este sistema. Descarga command-line-tools desde \
                      https://developer.android.com/studio#command-line-tools-only y \
                      descomprime en tu SDK (mac usa la URL: {CMDLINE_TOOLS_URL_MAC})."
-                ),
+                ) },
                 steps: Vec::new(),
                 env_overrides: Vec::new(),
                 cwd: None,
@@ -775,7 +773,13 @@ mod tests {
         let sm = sdk.join("cmdline-tools/latest/bin/sdkmanager");
         touch(&sm);
         // avdmanager vive junto a sdkmanager; sin él el item sería manual.
-        touch(&sdk.join("cmdline-tools/latest/bin/avdmanager"));
+        touch(
+            &sdk.join("cmdline-tools/latest/bin").join(if cfg!(windows) {
+                "avdmanager.bat"
+            } else {
+                "avdmanager"
+            }),
+        );
         touch(&sdk.join("emulator/emulator"));
 
         let env = Env {
@@ -826,7 +830,13 @@ mod tests {
         let sm = sdk.join("cmdline-tools/latest/bin/sdkmanager");
         touch(&sm);
         // avdmanager vive junto a sdkmanager; sin él el item sería manual.
-        touch(&sdk.join("cmdline-tools/latest/bin/avdmanager"));
+        touch(
+            &sdk.join("cmdline-tools/latest/bin").join(if cfg!(windows) {
+                "avdmanager.bat"
+            } else {
+                "avdmanager"
+            }),
+        );
         touch(&sdk.join("emulator/emulator"));
         fs::create_dir_all(sdk.join(SYSTEM_IMAGE_DIR)).expect("crear system image");
 
@@ -861,7 +871,11 @@ mod tests {
             avd_item.steps[0]
                 .argv()
                 .iter()
-                .any(|a| a.ends_with("avdmanager"))
+                .any(|a| a.ends_with(if cfg!(windows) {
+                    "avdmanager.bat"
+                } else {
+                    "avdmanager"
+                }))
         );
         let _ = fs::remove_dir_all(&base);
     }

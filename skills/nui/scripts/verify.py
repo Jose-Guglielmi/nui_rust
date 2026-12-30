@@ -77,8 +77,34 @@ def buscar_cli(opciones):
     raise Fallo("no se encontró `nui`. Ejecutá bootstrap.py --desktop.")
 
 
+def ventana_visible(pid):
+    """¿El proceso muestra una ventana propia? `None` si acá no se puede saber."""
+    if comun.SISTEMA != "windows":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32")
+    visibles = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def revisar(ventana, _):
+        dueno, clase = wintypes.DWORD(), ctypes.create_unicode_buffer(256)
+        user32.GetWindowThreadProcessId(wintypes.HWND(ventana), ctypes.byref(dueno))
+        if dueno.value == pid and user32.IsWindowVisible(wintypes.HWND(ventana)):
+            user32.GetClassNameW(wintypes.HWND(ventana), clase, 256)
+            # La consola figura con el mismo proceso, y winit crea una ventana
+            # auxiliar «visible» de estilo herramienta (WS_EX_TOOLWINDOW).
+            auxiliar = user32.GetWindowLongW(wintypes.HWND(ventana), -20) & 0x80
+            if not auxiliar and clase.value not in ("ConsoleWindowClass", "PseudoConsoleWindow"):
+                visibles.append(ventana)
+        return True
+
+    user32.EnumWindows(revisar, 0)
+    return bool(visibles)
+
+
 def abrir(prueba, app):
-    """Abre la app, espera y la cierra. Una app sana sigue abierta."""
+    """Abre la app, espera y la cierra. Una app sana sigue abierta y se ve."""
     programa = prueba.carpeta / "target/debug" / f"verificacion{comun.EXE}"
     with open(prueba.registro, "ab") as registro:
         proceso = subprocess.Popen([programa], cwd=app, env=prueba.env, stdout=registro,
@@ -86,13 +112,21 @@ def abrir(prueba, app):
         try:
             codigo = proceso.wait(timeout=6)
         except subprocess.TimeoutExpired:
+            visible = ventana_visible(proceso.pid)
+            # Con la computadora ocupada, el arranque puede tardar más.
+            limite = time.monotonic() + 24
+            while visible is False and proceso.poll() is None and time.monotonic() < limite:
+                time.sleep(0.5)
+                visible = ventana_visible(proceso.pid)
             proceso.terminate()
             try:
                 proceso.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proceso.kill()
                 proceso.wait()
-            return "la ventana siguió abierta 6 segundos"
+            if visible is False:
+                raise Fallo("      la app siguió en marcha, pero su ventana nunca se mostró")
+            return "la ventana se ve" if visible else "la app siguió abierta 6 segundos"
     raise Fallo(f"      la app se cerró sola con código {codigo}")
 
 

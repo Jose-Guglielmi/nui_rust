@@ -11,7 +11,8 @@
 //! - `~/.nui/release.properties` guarda `storeFile`, `storePassword`,
 //!   `keyAlias` y `keyPassword` con permisos `0600`.
 //!
-//! La contraseña son 32 bytes de `/dev/urandom` en hexadecimal. Nunca se
+//! En Windows se aplica una DACL de propietario a los archivos de firma.
+//! La contraseña usa 32 bytes aleatorios del sistema, en hexadecimal. Nunca se
 //! imprime ni se incluye en los mensajes de error (sí viaja como argumento de
 //! `keytool`, que es la única forma de pasarla sin interacción).
 //!
@@ -486,6 +487,12 @@ fn write_temporary_properties(
             }
         };
 
+        #[cfg(windows)]
+        if let Err(error) = crate::win::private(&path) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(error);
+        }
         let store_file = config.keystore.to_string_lossy().replace('\\', "/");
         let contents = format!(
             "storeFile={}\nstorePassword={}\nkeyAlias={}\nkeyPassword={}\n",
@@ -645,7 +652,9 @@ fn restrict_keystore_permissions(keystore: &Path) -> Result<(), String> {
             )
         })?;
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    crate::win::private(keystore)?;
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = keystore;
     }
@@ -729,7 +738,7 @@ fn find_keytool(java_home: Option<&Path>, path_env: Option<&OsStr>) -> Option<Pa
     None
 }
 
-/// Genera 32 bytes de `/dev/urandom` y los devuelve en hexadecimal (64 chars).
+/// Genera 32 bytes aleatorios del sistema como 64 dígitos hexadecimales.
 fn random_password() -> Result<String, String> {
     #[cfg(unix)]
     {
@@ -746,7 +755,13 @@ fn random_password() -> Result<String, String> {
         }
         Ok(out)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|err| format!("generando contraseña: {err}"))?;
+        Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         Err("la generación de contraseña requiere /dev/urandom (Unix)".to_string())
     }
@@ -804,6 +819,16 @@ fn write_properties(properties: &Path, keystore: &Path, password: &str) -> Resul
     }
     #[cfg(not(unix))]
     {
+        #[cfg(windows)]
+        {
+            fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(properties)
+                .map_err(|err| err.to_string())?;
+            crate::win::private(properties)?;
+        }
         fs::write(properties, contents)
             .map_err(|e| format!("no se pudo escribir {}: {e}", properties.display()))?;
     }
@@ -876,7 +901,7 @@ mod tests {
         let props = fs::read_to_string(&paths.properties).expect("leer propiedades");
         assert!(props.contains(&format!(
             "storeFile={}",
-            paths.keystore.display().to_string().replace('\\', "/")
+            escape_java_property(&paths.keystore.display().to_string().replace('\\', "/"))
         )));
         assert!(props.contains("keyAlias=nui-release"));
         assert!(props.contains("storePassword="));
@@ -1003,10 +1028,35 @@ mod tests {
         assert_eq!(arg_after(&args, "-keypass"), Some("abcd"));
     }
 
-    #[cfg(unix)]
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requiere un JDK local"]
+    fn windows_keytool_crea_firma_temporal() {
+        let java = crate::env::find_java_home().expect("JDK");
+        let base = std::env::temp_dir().join(format!(
+            "nui keytool {} {}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&base).unwrap();
+        let paths =
+            ensure_release_keystore_at(&base, Some(&java), None, run_keytool).expect("firma");
+        assert!(paths.keystore.metadata().unwrap().len() > 0);
+        let password =
+            read_store_password(&fs::read_to_string(&paths.properties).unwrap()).unwrap();
+        assert_eq!(password.len(), 64);
+        fs::remove_file(paths.keystore).unwrap();
+        fs::remove_file(paths.properties).unwrap();
+        fs::remove_dir(base).unwrap();
+    }
+
+    #[cfg(any(unix, windows))]
     #[test]
     fn password_tiene_32_bytes_en_hex() {
-        let password = random_password().expect("leer /dev/urandom");
+        let password = random_password().expect("generar contraseña");
         assert_eq!(password.len(), 64);
         assert!(password.chars().all(|ch| ch.is_ascii_hexdigit()));
     }

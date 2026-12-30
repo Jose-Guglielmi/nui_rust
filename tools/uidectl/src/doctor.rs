@@ -249,7 +249,7 @@ fn check_engine(snapshot: &Snapshot, checks: &mut Vec<Check>) {
     match snapshot.cargo.as_ref().and_then(|cargo| cargo.ui.as_ref()) {
         Some(crate::scaffold::Dependency::Path(raw)) => {
             let candidate = snapshot.root.join(raw);
-            match fs::canonicalize(&candidate) {
+            match crate::paths::canonicalize(&candidate) {
                 Ok(dir) if dir.is_dir() && dir.join("Cargo.toml").is_file() => checks.push(check(
                     "ui (path)",
                     Status::Ok,

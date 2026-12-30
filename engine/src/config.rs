@@ -221,12 +221,26 @@ pub enum AndroidWindowPolicy {
 /// [`RuntimeOptions::default`].
 #[derive(Default)]
 pub struct RuntimeOptions {
+    #[cfg(windows)]
+    pub(crate) on_window: Option<WindowCallback>,
     observer: Option<FrameObserver>,
     semantics: Option<SemanticsHandle>,
     android_window_policy: AndroidWindowPolicy,
 }
 
+#[cfg(windows)]
+pub(crate) type WindowCallback = Box<dyn FnOnce(&winit::window::Window)>;
+
 impl RuntimeOptions {
+    /// Entrega la ventana nativa en el hilo de UI tras inicializar el renderer.
+    /// El callback puede consultar HasWindowHandle sin buscar la ventana por título.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn with_window(mut self, callback: impl FnOnce(&winit::window::Window) + 'static) -> Self {
+        self.on_window = Some(Box::new(callback));
+        self
+    }
+
     /// Builder: instala el observer de diagnóstico por frame.
     ///
     /// Mismo contrato y coste que [`crate::run_with_observer`]: timings CPU y

@@ -25,7 +25,7 @@ impl Project {
         ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let root = std::fs::canonicalize(root).unwrap();
+        let root = crate::paths::canonicalize(root).unwrap();
         let mut project = Self {
             root,
             sources: BTreeMap::new(),

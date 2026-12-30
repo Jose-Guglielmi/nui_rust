@@ -91,7 +91,11 @@ pub fn resolve(raw: &str) -> Result<PathBuf, String> {
              un nombre de demo del workspace."
         ));
     }
-    let workspace_candidate = project::workspace_root().join(raw);
+    // Canónica: el error muestra una ruta sin `/../..`.
+    let workspace = project::workspace_root();
+    let workspace_candidate = crate::paths::canonicalize(workspace)
+        .unwrap_or_else(|_| workspace.to_path_buf())
+        .join(raw);
     if workspace_candidate.is_dir() {
         return canonical_dir(&workspace_candidate);
     }
@@ -129,7 +133,7 @@ fn is_valid_name(name: &str) -> bool {
 
 /// Canonicaliza un directorio para que la ruta no dependa del CWD.
 fn canonical_dir(path: &Path) -> Result<PathBuf, String> {
-    std::fs::canonicalize(path)
+    crate::paths::canonicalize(path)
         .map_err(|e| format!("no se pudo resolver la ruta '{}': {e}", path.display()))
 }
 
@@ -140,7 +144,7 @@ mod tests {
     #[test]
     fn cwd_y_puntos_resuelven_al_directorio_actual() {
         let actual = std::env::current_dir().expect("cwd");
-        let esperado = std::fs::canonicalize(&actual).expect("canonical cwd");
+        let esperado = crate::paths::canonicalize(&actual).expect("canonical cwd");
         assert_eq!(resolve(".").expect("CWD"), esperado);
         assert_eq!(resolve("./").expect("./"), esperado);
     }
@@ -156,7 +160,7 @@ mod tests {
         } else {
             return;
         };
-        let esperado = std::fs::canonicalize(relative).expect("src del crate");
+        let esperado = crate::paths::canonicalize(relative).expect("src del crate");
         assert_eq!(
             resolve(relative.to_str().expect("UTF-8")).expect("ruta relativa"),
             esperado
@@ -166,7 +170,7 @@ mod tests {
     #[test]
     fn ruta_absoluta_y_cargo_toml_se_aceptan() {
         let actual = std::env::current_dir().expect("cwd");
-        let absoluto = std::fs::canonicalize(&actual).expect("canonical");
+        let absoluto = crate::paths::canonicalize(&actual).expect("canonical");
         assert_eq!(
             resolve(absoluto.to_str().expect("UTF-8")).expect("absoluta"),
             absoluto
@@ -185,7 +189,7 @@ mod tests {
         if !demo.is_dir() {
             return; // repo parcial sin demos: el test no miente.
         }
-        let esperado = std::fs::canonicalize(demo).expect("canonical demo18");
+        let esperado = crate::paths::canonicalize(demo).expect("canonical demo18");
         assert_eq!(resolve("demo18").expect("demo18"), esperado);
     }
 
@@ -219,7 +223,7 @@ mod tests {
         let manifest = actual.join("Cargo.toml");
         assert_eq!(
             resolve(manifest.to_str().expect("UTF-8")).expect("Cargo.toml"),
-            std::fs::canonicalize(&actual).expect("canonical")
+            crate::paths::canonicalize(&actual).expect("canonical")
         );
 
         let no_manifest = actual.join("src/main.rs");

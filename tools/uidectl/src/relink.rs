@@ -235,17 +235,17 @@ fn engine_java_dir(
 ) -> Option<String> {
     let android = snapshot.root.join("android");
     let current = match &cargo.engine {
-        Some(Dependency::Path(raw)) => snapshot
-            .root
-            .join(raw)
-            .join(scaffold::ENGINE_JAVA_SUBDIR)
-            .canonicalize()
-            .ok(),
+        Some(Dependency::Path(raw)) => {
+            crate::paths::canonicalize(snapshot.root.join(raw).join(scaffold::ENGINE_JAVA_SUBDIR))
+                .ok()
+        }
         _ => None,
     };
     let dirs = scaffold::main_java_src_dirs(gradle);
     dirs.iter()
-        .find(|raw| current.is_some() && android.join(raw).canonicalize().ok() == current)
+        .find(|raw| {
+            current.is_some() && crate::paths::canonicalize(android.join(raw)).ok() == current
+        })
         .cloned()
         .or_else(|| snapshot.missing_engine_java())
 }
