@@ -229,6 +229,15 @@ pub fn ndk_env_overrides(env: &Env) -> Vec<(String, String)> {
     }
 }
 
+/// Script de Gradle que puede ejecutar este sistema.
+fn gradlew_name() -> &'static str {
+    if crate::env::is_windows() {
+        "gradlew.bat"
+    } else {
+        "gradlew"
+    }
+}
+
 /// Ajustes temporales de compilación para los `.so` debug Android.
 ///
 /// Se quita DWARF del artefacto final, conservando la tabla de símbolos para
@@ -368,7 +377,7 @@ pub fn build_outputs(
     // Paso 2/2: gradlew (cwd = <crate>/android).
     // ------------------------------------------------------------------
     let android_dir = project.dir.join("android");
-    let gradlew = android_dir.join("gradlew");
+    let gradlew = android_dir.join(gradlew_name());
 
     // En Unix, si gradlew no es ejecutable, le damos +x con un mensaje.
     #[cfg(unix)]
@@ -404,12 +413,12 @@ pub fn build_outputs(
         signing_properties.as_ref().map(|file| file.path()),
         icon_arg.as_deref(),
     );
-    let gradle_display = format!("./gradlew {}", gradle_args.join(" "));
+    let gradle_display = format!("./{} {}", gradlew_name(), gradle_args.join(" "));
 
     println!("▶ paso 2/2: empaquetando con Gradle (la primera vez descarga componentes y tarda)…");
     crate::output::detail(format!("  {gradle_display}"));
 
-    let mut gradle_cmd = Command::new("./gradlew");
+    let mut gradle_cmd = Command::new(&gradlew);
     gradle_cmd.args(&gradle_args).current_dir(&android_dir);
     // Las contraseñas ya están en el archivo temporal 0600 que recibe Gradle
     // por -P; no las heredamos como variables de entorno del proceso hijo.
@@ -660,7 +669,10 @@ mod tests {
             "-t",
             "x86_64",
             "-o",
-            "/w/demo9/android/app/src/main/jniLibs",
+            &PathBuf::from("/w/demo9")
+                .join("android/app/src/main/jniLibs")
+                .display()
+                .to_string(),
             "build",
             "--manifest-path",
             "/tmp/ruta con espacios/Cargo.toml",
@@ -678,7 +690,10 @@ mod tests {
             "-t",
             "x86_64",
             "-o",
-            "/w/demo9/android/app/src/main/jniLibs",
+            &PathBuf::from("/w/demo9")
+                .join("android/app/src/main/jniLibs")
+                .display()
+                .to_string(),
             "build",
             "--release",
             "--manifest-path",

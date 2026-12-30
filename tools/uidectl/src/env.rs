@@ -67,10 +67,11 @@ pub fn is_windows() -> bool {
     cfg!(target_os = "windows")
 }
 
-/// Directorio home del usuario (env `HOME`).
+/// Carpeta del usuario: `HOME` y, en Windows, `USERPROFILE` si no está.
 pub fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
+    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    var("HOME")
+        .or_else(|| var("USERPROFILE").filter(|_| is_windows()))
         .map(PathBuf::from)
 }
 
@@ -126,18 +127,39 @@ pub fn find_sdk() -> Option<PathBuf> {
             }
         }
     }
-    default_sdk_path().filter(|p| p.is_dir())
+    sdk_candidates().into_iter().find(|p| p.is_dir())
 }
 
-/// Ruta por defecto del SDK según plataforma: `~/Library/Android/sdk` (mac),
-/// `~/Android/Sdk` (linux/win).
-fn default_sdk_path() -> Option<PathBuf> {
-    let h = home()?;
-    if is_mac() {
-        Some(h.join("Library").join("Android").join("sdk"))
-    } else {
-        Some(h.join("Android").join("Sdk"))
+/// Dónde instalar el SDK si todavía no hay uno: la primera ubicación habitual.
+pub(crate) fn default_sdk_path() -> Option<PathBuf> {
+    sdk_candidates().into_iter().next()
+}
+
+/// Ubicaciones habituales del SDK, por prioridad: `~/Library/Android/sdk` (mac),
+/// `~/Android/Sdk` (linux) y las de [`windows_sdk_candidates`].
+fn sdk_candidates() -> Vec<PathBuf> {
+    let home = home();
+    if is_windows() {
+        let local = std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        return windows_sdk_candidates(local.as_deref(), home.as_deref());
     }
+    let relative = if is_mac() {
+        "Library/Android/sdk"
+    } else {
+        "Android/Sdk"
+    };
+    home.map(|home| home.join(relative)).into_iter().collect()
+}
+
+/// Android Studio usa `%LOCALAPPDATA%`; las otras son instalaciones manuales.
+fn windows_sdk_candidates(local: Option<&Path>, home: Option<&Path>) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    found.extend(local.map(|dir| dir.join("Android").join("Sdk")));
+    found.extend(home.map(|dir| dir.join("Android").join("Sdk")));
+    found.extend(home.map(|dir| dir.join("android-sdk")));
+    found
 }
 
 /// Busca `adb`: `$ANDROID_HOME/platform-tools/adb` → `sdk` → defaults → PATH.
@@ -365,7 +387,13 @@ pub fn find_java_home() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    // 4) Homebrew openjdk@17 (mac arm e intel).
+    // 4) Instaladores habituales de Windows.
+    if is_windows()
+        && let Some(java) = find_windows_java()
+    {
+        return Some(java);
+    }
+    // 5) Homebrew openjdk@17 (mac arm e intel).
     if is_mac() {
         let candidates = [
             "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
@@ -379,6 +407,44 @@ pub fn find_java_home() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// JDK compatibles con Gradle 8.9.
+const JDK_VERSIONS: std::ops::RangeInclusive<u32> = 17..=22;
+
+/// Busca un JDK compatible en `Program Files`.
+fn find_windows_java() -> Option<PathBuf> {
+    let programs = std::env::var_os("ProgramFiles").map(PathBuf::from)?;
+    let mut found = Vec::new();
+    for vendor in ["Eclipse Adoptium", "Java", "Microsoft", "Zulu"] {
+        let Ok(entries) = std::fs::read_dir(programs.join(vendor)) else {
+            continue;
+        };
+        found.extend(
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.join("bin").join("java.exe").is_file()),
+        );
+    }
+    pick_jdk(found)
+}
+
+/// Elige el JDK más cercano a 17, la versión validada, entre los compatibles.
+fn pick_jdk(paths: Vec<PathBuf>) -> Option<PathBuf> {
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?;
+            // `jre-17` no trae el compilador que necesita Gradle.
+            if !name.contains("jdk") && !name.contains("zulu") {
+                return None;
+            }
+            let major = *parse_semverish(name).first()?;
+            JDK_VERSIONS.contains(&major).then_some((major, path))
+        })
+        .min_by_key(|(major, _)| *major)
+        .map(|(_, path)| path)
 }
 
 /// Busca `sdkmanager`: layout nuevo → layout viejo → homebrew (mac) → PATH.
@@ -440,6 +506,28 @@ pub fn list_avds(emulator: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sdk_de_windows_prioriza_android_studio() {
+        let found = windows_sdk_candidates(Some(Path::new("local")), Some(Path::new("usuario")));
+        assert_eq!(found[0], Path::new("local").join("Android").join("Sdk"));
+        assert!(found.contains(&Path::new("usuario").join("android-sdk")));
+        assert!(windows_sdk_candidates(None, None).is_empty());
+    }
+
+    #[test]
+    fn jdk_elige_el_compatible_mas_cercano_a_17() {
+        let pick = |names: &[&str]| pick_jdk(names.iter().map(PathBuf::from).collect());
+        assert_eq!(
+            pick(&["jdk-25.0.1.8-hotspot", "jdk-21", "jdk1.8.0_201"]),
+            Some(PathBuf::from("jdk-21"))
+        );
+        assert_eq!(
+            pick(&["jdk-21", "jdk-17.0.9.9-hotspot"]),
+            Some(PathBuf::from("jdk-17.0.9.9-hotspot"))
+        );
+        assert_eq!(pick(&["jdk-25", "jre-17"]), None);
+    }
 
     #[test]
     fn semverish_componentes_numericos() {

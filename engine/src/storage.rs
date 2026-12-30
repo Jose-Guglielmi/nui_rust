@@ -12,6 +12,7 @@
 //! | Android    | `<filesDir>/<app_id>`                   | sí      |
 //! | macOS      | `~/Library/Application Support/<app_id>`| sí      |
 //! | Linux      | `$XDG_DATA_HOME/<app_id>` o `~/.local/share/<app_id>` | sí |
+//! | Windows    | %LOCALAPPDATA%/<app_id>                 | —       |
 //! | otros      | error `Unsupported`                     | —       |
 //!
 //! En Android `<filesDir>` NO es `cache/`: vive en el almacenamiento interno
@@ -99,6 +100,16 @@ fn sanitize_app_id(app_id: &str) -> std::io::Result<&str> {
             "app_id con NUL prohibido (los paths de unix no admiten NUL)",
         ));
     }
+    #[cfg(windows)]
+    if trimmed.contains([':', '<', '>', '"', '|', '?', '*'])
+        || trimmed.ends_with('.')
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "app_id inválido para Windows",
+        ));
+    }
     Ok(trimmed)
 }
 
@@ -178,11 +189,16 @@ pub fn storage_dir(app_id: &str) -> std::io::Result<PathBuf> {
         };
         storage_dir_under(&base, app_id)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        // Windows/otros targets no-unix están fuera de alcance hoy (el engine
-        // solo se despliega en macOS/Linux/Android); error explícito en vez
-        // de adivinar rutas (p. ej. %APPDATA% requiere más decisiones).
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .ok_or_else(|| Error::new(ErrorKind::Unsupported, "LOCALAPPDATA ausente o relativa"))?;
+        storage_dir_under(&base, app_id)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
         let _ = app_id;
         Err(Error::new(
             ErrorKind::Unsupported,
@@ -198,6 +214,30 @@ mod tests {
 
     /// Contador para bases temporales únicas por test (evita colisiones si
     /// los tests corren en paralelo dentro del mismo proceso).
+    #[cfg(windows)]
+    #[test]
+    fn windows_storage_is_local() {
+        for id in ["D:redirect", ".", "name.", "bad:stream"] {
+            assert_eq!(storage_dir(id).unwrap_err().kind(), ErrorKind::InvalidInput);
+        }
+        let id = format!(
+            "nui-probe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let path = storage_dir(&id).unwrap();
+        assert_eq!(
+            path,
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join(&id)
+        );
+        assert!(path.is_dir());
+        assert_eq!(storage_dir(&id).unwrap(), path);
+        std::fs::remove_dir(path).unwrap();
+    }
+
     static BASE_SEQ: AtomicU32 = AtomicU32::new(0);
 
     /// Base temporal única bajo `temp_dir()` (no toca `$HOME` del usuario).

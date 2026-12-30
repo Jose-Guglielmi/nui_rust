@@ -513,22 +513,19 @@ fn is_project_assets_path(project_root: &Path, path: &Path) -> bool {
 /// canónico `assets/` del proyecto. El canonicalizado también bloquea symlinks
 /// que escapen del proyecto.
 pub fn read_project_asset(project_root: &Path, path: &Path) -> Result<(String, Vec<u8>), String> {
-    let project_root = project_root.canonicalize().map_err(|error| {
+    let project_root = crate::paths::canonicalize(project_root).map_err(|error| {
         format!(
             "no se pudo resolver la raíz del proyecto {}: {error}",
             project_root.display()
         )
     })?;
-    let assets_root = project_root
-        .join("assets")
-        .canonicalize()
-        .map_err(|error| {
-            format!("no se pudo resolver la carpeta de assets del proyecto: {error}")
-        })?;
+    let assets_root = crate::paths::canonicalize(project_root.join("assets")).map_err(|error| {
+        format!("no se pudo resolver la carpeta de assets del proyecto: {error}")
+    })?;
     if !assets_root.starts_with(&project_root) {
         return Err("la carpeta assets sale de la raíz del proyecto".into());
     }
-    let canonical_path = path.canonicalize().map_err(|error| {
+    let canonical_path = crate::paths::canonicalize(path).map_err(|error| {
         format!(
             "no se pudo resolver el asset cambiado {}: {error}",
             path.display()
@@ -2347,10 +2344,10 @@ mod tests {
         .fresh()
         .unwrap();
         let [workspace, project_root] =
-            [workspace, project_root].map(|dir| dir.canonicalize().unwrap());
+            [workspace, project_root].map(|dir| crate::paths::canonicalize(dir).unwrap());
         let changed: Vec<_> = changed
             .iter()
-            .map(|path| path.canonicalize().unwrap())
+            .map(|path| crate::paths::canonicalize(path).unwrap())
             .collect();
         plan_observed(
             &changed,

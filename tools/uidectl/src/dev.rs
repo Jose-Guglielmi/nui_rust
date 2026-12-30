@@ -37,7 +37,9 @@ use crate::watch::{
     Answer, Reader, Tree, WatchFilter, WatchStep, normalize_watch_path, watch, watch_filtered,
 };
 #[cfg(unix)]
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::AtomicI32;
+#[cfg(any(unix, windows))]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Límite para que una instancia relanzada complete el handshake hot v2.
 const HOT_READY_TIMEOUT: Duration = Duration::from_secs(15);
@@ -52,7 +54,7 @@ const HOT_READY_RETRY_INITIAL: Duration = Duration::from_millis(100);
 /// Pausa máxima entre intentos de readiness.
 const HOT_READY_RETRY_MAX: Duration = Duration::from_secs(1);
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(unix)]
@@ -67,13 +69,30 @@ unsafe extern "C" {
 
 /// ¿Se pidió terminar con Ctrl+C?
 pub(crate) fn interrupted() -> bool {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         INTERRUPTED.load(Ordering::Relaxed)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         false
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn install_interrupt_handler() {
+    use windows_sys::Win32::System::Console::*;
+    unsafe extern "system" fn handle(event: u32) -> i32 {
+        if matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
+            INTERRUPTED.store(true, Ordering::Relaxed);
+            return 1;
+        }
+        0
+    }
+    INTERRUPTED.store(false, Ordering::Relaxed);
+    // El handler solo marca el pedido. El bucle libera la app y el estado.
+    if unsafe { SetConsoleCtrlHandler(Some(handle), 1) } == 0 {
+        eprintln!("Ctrl+C: {}", std::io::Error::last_os_error());
     }
 }
 
@@ -152,7 +171,7 @@ pub(crate) fn run_foreground(command: &mut Command) -> std::io::Result<std::proc
 /// Plataforma de `nui dev`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DevPlatform {
-    /// Binario desktop nativo (solo macOS en esta CLI).
+    /// Binario de escritorio nativo (macOS o Windows).
     Mac,
     /// Build/install/launch Android.
     Android,
@@ -254,6 +273,12 @@ fn rust_only_change(changed: &[PathBuf], project_dir: &Path) -> bool {
 
 fn run_status(program: &Path, args: &[String], cwd: Option<&Path>) -> Result<(), String> {
     let mut command = Command::new(program);
+    #[cfg(windows)]
+    if program.ends_with("apksigner.bat")
+        && let Some(java) = env::find_java_home()
+    {
+        command.env("JAVA_HOME", java);
+    }
     command.args(args);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
@@ -417,6 +442,65 @@ fn native_zip_entry(apk: &Path, name: &str) -> Result<NativeZipEntry, String> {
     Err(format!("no existe {name} en APK debug"))
 }
 
+// El JDK ya es obligatorio para Android. jar u preserva el resto del APK
+// y el sufijo 0 evita comprimir la biblioteca cuando debe mapearse directo.
+#[cfg(windows)]
+fn update_with_jar(method: u16, apk: &Path, entry: &str, cwd: &Path) -> Result<(), String> {
+    let jar = env::find_java_home()
+        .ok_or("falta el JDK")?
+        .join("bin/jar.exe");
+    let flags = match method {
+        0 => "uf0",
+        8 => "uf",
+        _ => return Err("compresión no soportada".into()),
+    };
+    run_status(
+        &jar,
+        &[flags.into(), apk.display().to_string(), entry.into()],
+        Some(cwd),
+    )?;
+    if native_zip_entry(apk, entry)?.method != method {
+        return Err("jar cambió el método ZIP".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requiere un JDK local"]
+fn jar_actualiza_bibliotecas_android() {
+    let jar = env::find_java_home().expect("JDK").join("bin/jar.exe");
+    let dir = std::env::temp_dir().join(format!("nui jar {}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let entry = "lib/arm64-v8a/libapp.so";
+    fs::create_dir_all(dir.join("lib/arm64-v8a")).unwrap();
+    fs::write(dir.join("classes.dex"), "dex").unwrap();
+    for (method, flags) in [(0, "cf0"), (8, "cf")] {
+        let apk = dir.join(format!("test{method}.apk"));
+        fs::write(dir.join(entry), "viejo").unwrap();
+        run_status(
+            &jar,
+            &[
+                flags.into(),
+                apk.display().to_string(),
+                "classes.dex".into(),
+                entry.into(),
+            ],
+            Some(&dir),
+        )
+        .unwrap();
+        fs::write(dir.join(entry), "nuevo").unwrap();
+        update_with_jar(method, &apk, entry, &dir).unwrap();
+        fs::remove_file(dir.join(entry)).unwrap();
+        fs::remove_file(dir.join("classes.dex")).unwrap();
+        run_status(&jar, &["xf".into(), apk.display().to_string()], Some(&dir)).unwrap();
+        assert_eq!(fs::read(dir.join(entry)).unwrap(), b"nuevo");
+        assert_eq!(fs::read(dir.join("classes.dex")).unwrap(), b"dex");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(any(test, not(windows)))]
 fn zip_update_args(method: u16, apk: &Path, entry: &str) -> Result<Vec<String>, String> {
     let compression = match method {
         0 => "-0",
@@ -674,6 +758,9 @@ fn fast_android_update(
         fs::create_dir_all(lib.parent().ok_or("ruta lib inválida")?)
             .map_err(|error| format!("crear ruta lib: {error}"))?;
         fs::copy(&project.so_path, &lib).map_err(|error| format!("copiar .so al APK: {error}"))?;
+        #[cfg(windows)]
+        update_with_jar(original_entry.method, &unsigned, &entry_name, &temp)?;
+        #[cfg(not(windows))]
         run_status(
             Path::new("zip"),
             &zip_update_args(original_entry.method, &unsigned, &entry_name)?,
@@ -721,19 +808,19 @@ fn fast_android_update(
 
 /// Watch + rebuild + restart del binario desktop.
 fn run_mac(spec: &str, release: bool, watch_deps: bool) -> Result<(), String> {
-    if !env::is_mac() {
+    if !env::is_mac() && !cfg!(windows) {
         return Err("`nui dev -mac` solo está disponible en macOS; en otra \
              plataforma compilá y ejecutá el binario manualmente."
             .to_string());
     }
     let project = project::load_crate(spec).map_err(|e| {
         format!(
-            "{e}\nHint: `nui dev -mac` sin spec usa el CWD (`.`), que debe \
+            "{e}\nHint: `nui dev` sin spec usa el CWD (`.`), que debe \
              contener Cargo.toml. También podés indicar un nombre o ruta."
         )
     })?;
     let meta = metadata::query(&project.cargo_manifest)
-        .map_err(|e| format!("no se pudo resolver metadata para `nui dev -mac`: {e}"))?;
+        .map_err(|e| format!("no se pudo resolver metadata para `nui dev`: {e}"))?;
     let hot_reload_enabled = ui_view_mismatch(&meta).is_none();
     if let Some(warning) = ui_view_mismatch(&meta) {
         eprintln!("{warning}");
@@ -759,7 +846,7 @@ fn run_mac(spec: &str, release: bool, watch_deps: bool) -> Result<(), String> {
     let mut overlay = false;
     // Al terminar `nui` desde otro programa (un editor, por ejemplo) solo recibe
     // la señal `nui`: tiene que cerrar la app y borrar su estado temporal.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     install_interrupt_handler();
     watch(&roots, &meta.target_directory, |step| match step {
         WatchStep::Poll => {
@@ -860,6 +947,9 @@ fn run_mac(spec: &str, release: bool, watch_deps: bool) -> Result<(), String> {
                     return Ok(Answer::Kept { failed_build: true });
                 }
             };
+            // Windows bloquea el .exe mientras está abierto.
+            #[cfg(windows)]
+            child.stop();
             match build_mac(&project, &bin, &meta.target_directory, release) {
                 Ok(executable) => {
                     let next_generation = generation.wrapping_add(1);
@@ -878,7 +968,7 @@ fn run_mac(spec: &str, release: bool, watch_deps: bool) -> Result<(), String> {
                         baseline = 0;
                         ready_generation = None;
                         eprintln!(
-                            "[nui] macOS rebuild + bundle + spawn: {:.2}s",
+                            "[nui] desktop rebuild + spawn: {:.2}s",
                             restart_started.elapsed().as_secs_f64()
                         );
                         log_cycle("rebuild", detected_at, &reason);
@@ -895,6 +985,10 @@ fn run_mac(spec: &str, release: bool, watch_deps: bool) -> Result<(), String> {
                     }
                 }
                 Err(e) => {
+                    if cfg!(windows) {
+                        eprintln!("dev: compilación fallida, esperando el siguiente cambio: {e}");
+                        return Ok(Answer::Kept { failed_build: true });
+                    }
                     show_hot_error(&connection, &e, &session, generation, baseline);
                     overlay = true;
                     eprintln!(
@@ -1022,7 +1116,7 @@ fn run_android(spec: &str, release: bool, watch_deps: bool, target: &Target) -> 
     let mut overlay = false;
     let mut page_sizes = BTreeMap::new();
     let mut logged_4k_alignment = BTreeSet::new();
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     install_interrupt_handler();
 
     watch_filtered(
@@ -2336,7 +2430,7 @@ fn build_mac(
     release: bool,
 ) -> Result<PathBuf, String> {
     println!(
-        "▶ nui dev -mac: cargo build --manifest-path {} -p {} --bin {}{}",
+        "▶ nui dev: cargo build --manifest-path {} -p {} --bin {}{}",
         project.cargo_manifest.display(),
         project.package,
         bin,
@@ -2371,7 +2465,9 @@ fn build_mac(
     }
 
     let profile = if release { "release" } else { "debug" };
-    let executable = target_directory.join(profile).join(bin);
+    let executable = target_directory
+        .join(profile)
+        .join(format!("{bin}{}", std::env::consts::EXE_SUFFIX));
     if !executable.is_file() {
         return Err(format!(
             "cargo build terminó pero no se encontró el ejecutable '{}'",
@@ -2381,6 +2477,9 @@ fn build_mac(
 
     // Lanzar desde Contents/MacOS/<bin> hace que el Dock muestre el icono.
     // Si el bundle falla, se conserva el lanzamiento directo anterior.
+    if cfg!(windows) {
+        return Ok(executable);
+    }
     match crate::desktop::bundle_macos(project, &executable, profile) {
         Ok(app) => {
             println!("▶ app macOS: {}", app.display());
@@ -2400,6 +2499,8 @@ fn build_mac(
 #[derive(Default)]
 struct ChildGuard {
     child: Option<Child>,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
 }
 
 impl ChildGuard {
@@ -2421,6 +2522,12 @@ impl ChildGuard {
             .env("NUI_HOT_STATE_FILE", state_file)
             .spawn()
             .map_err(|e| format!("no se pudo ejecutar '{}': {e}", executable.display()))?;
+        #[cfg(windows)]
+        {
+            self.job = crate::win::job(&child)
+                .map_err(|err| eprintln!("Job Object: {err}"))
+                .ok();
+        }
         self.child = Some(child);
         Ok(())
     }
@@ -2448,6 +2555,8 @@ impl ChildGuard {
 
     /// Mata y reapea SOLO el hijo exacto propio.
     fn stop(&mut self) {
+        #[cfg(windows)]
+        drop(self.job.take());
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();

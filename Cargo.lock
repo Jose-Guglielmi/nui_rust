@@ -2848,12 +2848,14 @@ dependencies = [
 name = "uidectl"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.3.4",
  "nui-app-icons",
  "proc-macro2",
  "qrcode",
  "quote",
  "syn 2.0.119",
  "ui-view",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

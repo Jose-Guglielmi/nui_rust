@@ -130,9 +130,9 @@ pub struct Outcome {
 /// Reúne los datos del proyecto. `ps` es imprescindible: sin él no se puede
 /// saber si algo está en uso.
 pub fn facts(root: &Path, metadata: &PackageMetadata) -> Result<Facts, String> {
-    let root = fs::canonicalize(root)
+    let root = crate::paths::canonicalize(root)
         .map_err(|e| format!("no se pudo abrir la carpeta '{}': {e}", root.display()))?;
-    let workspace = fs::canonicalize(&metadata.workspace_root)
+    let workspace = crate::paths::canonicalize(&metadata.workspace_root)
         .unwrap_or_else(|_| metadata.workspace_root.clone());
     let output = Command::new("ps")
         .args(["-A", "-o", "command="])
@@ -424,7 +424,7 @@ impl Plan {
         let mut usage = Usage::default();
         let device = fs::symlink_metadata(&self.root)
             .ok()
-            .map(|meta| device(&meta));
+            .and_then(|meta| device_at(&self.root, &meta));
         for item in &self.items {
             match fs::symlink_metadata(&item.path) {
                 Ok(meta) if meta.is_dir() => {
@@ -447,7 +447,8 @@ impl Plan {
 /// ¿`dir` sigue siendo una ruta real (sin enlaces) dentro de `root`?
 fn inside(dir: Option<&Path>, root: &Path) -> bool {
     dir.is_some_and(|dir| {
-        dir.starts_with(root) && fs::canonicalize(dir).is_ok_and(|canonical| canonical == dir)
+        dir.starts_with(root)
+            && crate::paths::canonicalize(dir).is_ok_and(|canonical| canonical == dir)
     })
 }
 
@@ -462,8 +463,8 @@ fn remove_tree(
         outcome.kept.push(dir.to_path_buf());
         return;
     }
-    let same_device =
-        fs::symlink_metadata(dir).is_ok_and(|meta| Some(device(&meta)) == root_device);
+    let same_device = fs::symlink_metadata(dir)
+        .is_ok_and(|meta| root_device.is_some() && device_at(dir, &meta) == root_device);
     if !same_device {
         outcome.kept.push(dir.to_path_buf());
         return;
@@ -485,10 +486,11 @@ fn remove_file(path: &Path, meta: &fs::Metadata, usage: &mut Usage, outcome: &mu
         outcome.kept.push(path.to_path_buf());
         return;
     }
+    let usage_info = usage_at(path, meta);
     match fs::remove_file(path) {
         Ok(()) => {
             outcome.files += 1;
-            usage.add_file(meta);
+            usage.add_file(usage_info);
         }
         Err(e) => outcome.errors.push(format!("{}: {e}", path.display())),
     }
@@ -526,12 +528,11 @@ impl Usage {
                 self.add(&entry);
             }
         } else if meta.is_file() && !is_protected(path) {
-            self.add_file(&meta);
+            self.add_file(usage_at(path, &meta));
         }
     }
 
-    fn add_file(&mut self, meta: &fs::Metadata) {
-        let (id, links, bytes) = file_usage(meta);
+    fn add_file(&mut self, (id, links, bytes): ((u64, u64), u64, u64)) {
         let entry = self.inodes.entry(id).or_insert((0, links, bytes));
         if entry.0 == 0 {
             self.allocated += bytes;
@@ -547,6 +548,24 @@ impl Usage {
             .map(|(_, _, bytes)| bytes)
             .sum()
     }
+}
+
+fn device_at(_path: &Path, _meta: &fs::Metadata) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        crate::win::file_info(_path).map(|i| i.volume)
+    }
+    #[cfg(not(windows))]
+    {
+        Some(device(_meta))
+    }
+}
+fn usage_at(_path: &Path, meta: &fs::Metadata) -> ((u64, u64), u64, u64) {
+    #[cfg(windows)]
+    if let Some(i) = crate::win::file_info(_path) {
+        return ((i.volume, i.index), i.links, meta.len());
+    }
+    file_usage(meta)
 }
 
 #[cfg(unix)]
@@ -568,7 +587,7 @@ fn device(meta: &fs::Metadata) -> u64 {
     meta.dev()
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(windows, unix)))]
 fn device(_meta: &fs::Metadata) -> u64 {
     0
 }
@@ -595,7 +614,7 @@ fn real_dir(path: &Path) -> Option<PathBuf> {
     if !meta.is_dir() {
         return None;
     }
-    fs::canonicalize(path).ok()
+    crate::paths::canonicalize(path).ok()
 }
 
 /// Toma los bloqueos con los que Cargo marca un perfil en uso.
@@ -789,7 +808,7 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("tienda")).expect("crear proyecto");
-        let base = fs::canonicalize(&base).expect("ruta canónica");
+        let base = crate::paths::canonicalize(&base).expect("ruta canónica");
         let root = base.join("tienda");
         for path in BUILT.iter().chain(KEPT) {
             write(&root.join(path), 5000);
@@ -1165,4 +1184,23 @@ mod tests {
         assert!(locked.join("gen.rs").is_file());
         assert!(!sandbox.facts.target.join("debug/deps").exists());
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_enlaces_duros_cuentan_una_vez() {
+    let dir = std::env::temp_dir().join(format!("nui-usage-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let a = dir.join("original");
+    let b = dir.join("enlace");
+    fs::write(&a, b"nui").unwrap();
+    fs::hard_link(&a, &b).unwrap();
+    let mut usage = Usage::default();
+    usage.add(&a);
+    assert_eq!(usage.allocated, 3);
+    assert_eq!(usage.recoverable(), 0);
+    usage.add(&b);
+    assert_eq!(usage.allocated, 3);
+    assert_eq!(usage.recoverable(), 3);
+    fs::remove_dir_all(dir).unwrap();
 }
