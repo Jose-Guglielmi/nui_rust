@@ -599,16 +599,19 @@ fn run_with_options_impl(config: EngineConfig, options: RuntimeOptions) -> Resul
     // la notificación. `let _ =` deliberado: si el loop ya cerró no hay
     // nada que hacer (no queda nadie que drene); el error se ignora.
     let proxy = event_loop.create_proxy();
-    // Accesibilidad (macOS): `resumed` solo recibe `&ActiveEventLoop`, que no
+    // Accesibilidad (macOS y Windows): `resumed` solo recibe `&ActiveEventLoop`, que no
     // puede crear proxies, y el adaptador AccessKit exige uno. Se reserva un
     // clon aquí y `resumed` lo consume al construir el adaptador (con la
     // ventana todavía oculta).
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         app.a11y_proxy = Some(proxy.clone());
         // Proxy del presenter de selección macOS: `resumed` no puede crear
         // proxies y `MacSelectionMenuPresenter::new` exige uno.
-        app.mac_selection_menu_proxy = Some(proxy.clone());
+        #[cfg(target_os = "macos")]
+        {
+            app.mac_selection_menu_proxy = Some(proxy.clone());
+        }
     }
     binding.install_wake(Arc::new(move || {
         let _ = proxy.send_event(EngineEvent::StateDrain);
@@ -2301,7 +2304,7 @@ pub enum EngineEvent {
     /// pasa a `Adapter::with_event_loop_proxy`; se atiende en
     /// [`App::user_event`] (hilo UI). Solo existe en macOS: en el resto de
     /// targets no hay adaptador y la variante no se compila.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     A11y(accesskit_winit::Event),
     /// Acción TalkBack reenviada por el adaptador; se despacha en el hilo UI.
     #[cfg(all(target_os = "android", feature = "a11y-android"))]
@@ -2461,10 +2464,10 @@ struct App {
     /// `WindowEvent` crudos se le reenvían en
     /// [`ApplicationHandler::window_event`] porque `Adapter::process_event`
     /// debe verlos todos antes que la app.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     a11y: Option<accesskit_winit::Adapter>,
     /// El adaptador recibió el árbol completo de esta activación.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     a11y_initialized: bool,
     /// Proxy de eventos de usuario reservado para el adaptador AccessKit.
     ///
@@ -2472,7 +2475,7 @@ struct App {
     /// `resumed` solo hay `&ActiveEventLoop`, que NO puede crear proxies, y
     /// el adaptador exige uno en su construcción. `resumed` lo consume
     /// (`take`) al crear el adaptador.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     a11y_proxy: Option<winit::event_loop::EventLoopProxy<EngineEvent>>,
     /// Handle del presenter nativo `NSMenu` de selección (W5c).
     ///
@@ -2603,6 +2606,8 @@ struct App {
     /// [`App::notify_frame_observer`] entrega UN [`FrameReport`] por intento
     /// válido, antes de `on_frame`.
     frame_observer: Option<FrameObserver>,
+    #[cfg(windows)]
+    on_window: Option<crate::config::WindowCallback>,
     /// Timings CPU del intento en curso. Se resetean al ENTRAR en cada
     /// `render_frame` para que un frame saltado no herede los del anterior; sin
     /// observer se quedan a cero y no se toma ningún `Instant`.
@@ -2818,11 +2823,11 @@ impl App {
             // Accesibilidad (macOS): el adaptador se crea en `resumed` (tras
             // crear la ventana oculta). El handle semántico llega opt-in por
             // `RuntimeOptions`; sin él se mantiene el fallback de raíz.
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             a11y: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             a11y_initialized: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             a11y_proxy: None,
             // El presenter nativo de selección se instala en `resumed` (la
             // ventana debe existir); el proxy se reserva en `run`.
@@ -2856,6 +2861,8 @@ impl App {
             frame_start: Instant::now(),
             frame_count: 0,
             frame_observer,
+            #[cfg(windows)]
+            on_window: options.on_window.take(),
             attempt_timings: FrameTimings::default(),
             frame_attempt_valid: false,
             #[cfg(target_os = "android")]
@@ -3237,7 +3244,7 @@ impl App {
             if revision != self.semantics_revision
                 || semantic_store_revision != self.semantic_store_revision
             {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(windows, target_os = "macos"))]
                 {
                     let update = crate::a11y_macos::frame_update(
                         handle,
@@ -3252,7 +3259,7 @@ impl App {
                         crate::a11y_macos::send_frame_update(adapter, update);
                     }
                 }
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(not(any(windows, target_os = "macos")))]
                 let _update = handle.publish_tree(&self.tree);
                 #[cfg(all(target_os = "android", feature = "a11y-android"))]
                 if let Some(adapter) = self.android_a11y.as_mut() {
@@ -4642,7 +4649,7 @@ impl App {
     ///
     /// No marca `dirty`: la accesibilidad no cambia píxeles; el árbol que se
     /// proyecta es el del estado actual del motor.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     fn handle_a11y_event(&mut self, event: accesskit_winit::Event) {
         // Ventana única, pero defensivo: ignora eventos de otra ventana.
         if self
@@ -5360,7 +5367,7 @@ impl ApplicationHandler<EngineEvent> for App {
         // `with_visible(false)` y `set_visible(true)` no llega hasta el
         // primer present confirmado (`pending_show`, en `RedrawRequested`).
         // `resumed` corre una sola vez en macOS, así que no hay re-creación.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(proxy) = self.a11y_proxy.take() {
             self.a11y = Some(crate::a11y_macos::create_adapter(
                 event_loop, &window, proxy,
@@ -5398,6 +5405,10 @@ impl ApplicationHandler<EngineEvent> for App {
         }
 
         self.window = Some(window.clone());
+        #[cfg(windows)]
+        if let Some(callback) = self.on_window.take() {
+            callback(&window);
+        }
         // macOS: instalar el presenter nativo de selección UNA vez, con la
         // ventana real ya creada y el proxy reservado en `run`. Se hace
         // después de `build_ui` (árbol listo) y antes del primer frame. Si
@@ -5409,10 +5420,17 @@ impl ApplicationHandler<EngineEvent> for App {
             handler();
         }
         // Primer frame tras `resumed`: `about_to_wait` consumirá el dirty.
-        // La ventana sigue oculta: tras el primer present exitoso se muestra
+        // Salvo en Win32, tras el primer present exitoso se muestra
         // ya pintada (`pending_show`).
         self.mark_dirty();
-        self.pending_show = Some(FIRST_SHOW_MAX_ATTEMPTS);
+        // Win32 no entrega WM_PAINT de forma fiable a una ventana oculta.
+        // AccessKit ya está instalado y el renderer está listo.
+        if cfg!(windows) {
+            window.set_visible(true);
+            window.request_redraw();
+        } else {
+            self.pending_show = Some(FIRST_SHOW_MAX_ATTEMPTS);
+        }
         // F14b: primera lectura de insets en Android (la vista ya existe y el
         // scale está disponible tras crear la ventana). Si fuese una lectura
         // válida con IME visible, mantiene la vigilancia; con una ventana
@@ -5485,7 +5503,7 @@ impl ApplicationHandler<EngineEvent> for App {
         // filtra internamente foco/ocultación/cierre y mantiene su estado de
         // activación. Préstamos disjuntos: `window` (de `self.window`) y
         // `self.a11y` son campos distintos.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(adapter) = self.a11y.as_mut()
             && let Some(window) = self.window.as_ref()
         {
@@ -5922,7 +5940,7 @@ impl ApplicationHandler<EngineEvent> for App {
                 // aquí: se ejecuta UNA vez por frame en `render_frame`, tras
                 // este drenaje y antes del layout/pintado.
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             EngineEvent::A11y(event) => self.handle_a11y_event(event),
             #[cfg(all(target_os = "android", feature = "a11y-android"))]
             EngineEvent::AndroidA11yAction(request) => {

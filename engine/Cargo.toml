@@ -52,10 +52,11 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
 # macOS/Linux/Windows y su impl de Android exige GameActivity (paniquea con
 # NativeActivity), así que JAMÁS se compila en Android. `rwh_06` = interfaz
 # `raw-window-handle` 0.6, la que usa winit 0.30.
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 accesskit_winit = { version = "=0.34.2", default-features = false, features = [
     "rwh_06",
 ] }
+[target.'cfg(target_os = "macos")'.dependencies]
 # Menú contextual nativo de selección (W5a): `NSMenu`/`NSMenuItem` sobre la
 # `NSView` de winit. objc2 0.6 convive con el 0.5/0.6 que ya resuelven
 # accesskit_winit/wgpu/arboard; NO se mezclan tipos entre versiones (el puente

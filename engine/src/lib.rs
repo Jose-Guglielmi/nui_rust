@@ -425,7 +425,7 @@ mod winit_android_surface_size;
 
 /// Adaptador AccessKit de macOS (F16): puente `accesskit_winit` ↔ eventos de
 /// winit. Gateado al target (la dependencia solo se descarga ahí).
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod a11y_macos;
 
 /// Adaptador AccessKit de Android (F16): `InjectingAdapter` manual sobre JNI
