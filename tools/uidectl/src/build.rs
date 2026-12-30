@@ -669,7 +669,10 @@ mod tests {
             "-t",
             "x86_64",
             "-o",
-            "/w/demo9/android/app/src/main/jniLibs",
+            &PathBuf::from("/w/demo9")
+                .join("android/app/src/main/jniLibs")
+                .display()
+                .to_string(),
             "build",
             "--manifest-path",
             "/tmp/ruta con espacios/Cargo.toml",
@@ -687,7 +690,10 @@ mod tests {
             "-t",
             "x86_64",
             "-o",
-            "/w/demo9/android/app/src/main/jniLibs",
+            &PathBuf::from("/w/demo9")
+                .join("android/app/src/main/jniLibs")
+                .display()
+                .to_string(),
             "build",
             "--release",
             "--manifest-path",

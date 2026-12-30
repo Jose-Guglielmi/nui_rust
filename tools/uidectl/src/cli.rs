@@ -13,8 +13,8 @@ use crate::{CWD_SPEC, Command, parse, sync};
 
 /// Datos del equipo que cambian la interpretación.
 pub struct Context<'a> {
-    /// ¿Se ejecuta en macOS? Decide la plataforma por defecto.
-    pub is_mac: bool,
+    /// ¿Admite escritorio? Decide la plataforma por defecto.
+    pub desktop_supported: bool,
     /// ¿`nombre` ya resuelve a un proyecto Cargo? Evita cambiar el significado
     /// de `nui build apk` si existe un proyecto llamado `apk`.
     pub is_project: &'a dyn Fn(&str) -> bool,
@@ -455,9 +455,9 @@ fn short_platform(
                 .to_string(),
         );
     }
-    if !context.is_mac {
+    if !context.desktop_supported {
         return Err(format!(
-            "`nui {sub}` abre la ventana de escritorio solo en macOS; en este sistema todavía \
+            "`nui {sub}` abre la ventana de escritorio en macOS y Windows; en este sistema todavía \
              no está verificado.\nPara Android usá `nui {sub} android`. Para probar el \
              escritorio sin recarga: `cargo run`."
         ));
@@ -640,10 +640,10 @@ mod tests {
         line.split_whitespace().map(str::to_string).collect()
     }
 
-    fn on(is_mac: bool, projects: &[&str], line: &str) -> Result<Request, String> {
+    fn on(desktop_supported: bool, projects: &[&str], line: &str) -> Result<Request, String> {
         let is_project = |name: &str| projects.contains(&name);
         let context = Context {
-            is_mac,
+            desktop_supported,
             is_project: &is_project,
         };
         interpret(&words(line), &context)

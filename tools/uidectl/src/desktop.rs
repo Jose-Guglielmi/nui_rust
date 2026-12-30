@@ -104,7 +104,7 @@ fn build_executable(project: &CrateProject, release: bool) -> Result<PathBuf, St
     let executable = metadata
         .target_directory
         .join(profile_name(release))
-        .join(bin);
+        .join(format!("{bin}{}", std::env::consts::EXE_SUFFIX));
     if !executable.is_file() {
         return Err(format!(
             "cargo build terminó pero no se encontró el ejecutable '{}'",
@@ -387,23 +387,27 @@ fn escape_xml(value: &str) -> String {
 pub fn run(project: &CrateProject, release: bool, program_args: &[String]) -> Result<(), String> {
     let executable = build_executable(project, release)?;
     let profile = profile_name(release);
-    let launch = match bundle_macos(project, &executable, profile) {
-        Ok(app) => {
-            crate::output::detail(format!("▶ app macOS: {}", app.display()));
-            let name = executable.file_name().ok_or_else(|| {
-                format!(
-                    "no se pudo derivar el nombre del ejecutable de '{}'",
-                    executable.display()
-                )
-            })?;
-            app.join("Contents/MacOS").join(name)
-        }
-        Err(error) => {
-            eprintln!(
-                "⚠ no se pudo armar el bundle .app; se ejecuta el binario \
+    let launch = if cfg!(windows) {
+        executable
+    } else {
+        match bundle_macos(project, &executable, profile) {
+            Ok(app) => {
+                crate::output::detail(format!("▶ app macOS: {}", app.display()));
+                let name = executable.file_name().ok_or_else(|| {
+                    format!(
+                        "no se pudo derivar el nombre del ejecutable de '{}'",
+                        executable.display()
+                    )
+                })?;
+                app.join("Contents/MacOS").join(name)
+            }
+            Err(error) => {
+                eprintln!(
+                    "⚠ no se pudo armar el bundle .app; se ejecuta el binario \
                  directo: {error}"
-            );
-            executable
+                );
+                executable
+            }
         }
     };
 

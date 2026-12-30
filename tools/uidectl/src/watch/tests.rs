@@ -381,7 +381,12 @@ fn detecta_un_reemplazo_del_mismo_tamano_y_la_misma_fecha() {
     let mut reader = dir.reader(WatchFilter::All);
     let before = reader.scan().unwrap();
     let other = dir.write("otro.txt", "fn b() {}");
-    fs::File::open(&other).unwrap().set_modified(date).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&other)
+        .unwrap()
+        .set_modified(date)
+        .unwrap();
     fs::rename(&other, &path).unwrap();
     let after = reader.scan().unwrap();
     assert_eq!(changes(&before, &after, false), BTreeSet::from([path]));
@@ -794,7 +799,7 @@ fn observe_real(
                 if !matches!(result, Answer::Later) {
                     let names = changed.iter().map(|path| {
                         let relative = path.strip_prefix(&dir.0).unwrap();
-                        relative.display().to_string()
+                        relative.display().to_string().replace('\\', "/")
                     });
                     attempts.borrow_mut().push(names.collect());
                 }

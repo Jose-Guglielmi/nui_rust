@@ -122,6 +122,13 @@ fn random_seed(min_len: usize) -> Vec<u8> {
             return bytes;
         }
     }
+    #[cfg(windows)]
+    {
+        let mut bytes = vec![0; min_len.max(64)];
+        if getrandom::fill(&mut bytes).is_ok() {
+            return bytes;
+        }
+    }
     // Fallback: nanosegundos del reloj mezclados con el pid del proceso.
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)

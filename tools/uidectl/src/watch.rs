@@ -143,11 +143,13 @@ pub(crate) enum WatchFilter {
 /// Metadatos que identifican una versión de un archivo sin leerlo.
 #[cfg(unix)]
 type MetaKey = (u64, u64, u64, i64, i64, i64, i64);
-#[cfg(not(unix))]
+#[cfg(windows)]
+type MetaKey = (u64, u64, u64, i64, i64);
+#[cfg(not(any(windows, unix)))]
 type MetaKey = ();
 
 /// `None` donde los metadatos no alcanzan para descartar una lectura.
-fn meta_key(meta: &fs::Metadata) -> Option<MetaKey> {
+fn meta_key(_path: &Path, meta: &fs::Metadata) -> Option<MetaKey> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -161,7 +163,12 @@ fn meta_key(meta: &fs::Metadata) -> Option<MetaKey> {
             meta.ctime_nsec(),
         ))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let info = crate::win::file_info(_path)?;
+        Some((info.volume, info.index, meta.len(), info.change, info.write))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = meta;
         None
@@ -323,7 +330,7 @@ impl Walk<'_> {
     }
 
     fn file(&mut self, path: &Path, meta: &fs::Metadata) {
-        let key = meta_key(meta);
+        let key = meta_key(path, meta);
         if let Some(key) = key
             && let Some((known, tree)) = self.previous
             && known.get(path) == Some(&(key, true))
@@ -337,7 +344,7 @@ impl Walk<'_> {
         match read_stable(path) {
             Ok((meta, contents)) => {
                 let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                if let Some(key) = meta_key(&meta) {
+                if let Some(key) = meta_key(path, &meta) {
                     let trusted = SystemTime::now()
                         .duration_since(modified)
                         .is_ok_and(|age| age > RACY);

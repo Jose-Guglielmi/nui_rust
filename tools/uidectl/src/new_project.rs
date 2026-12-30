@@ -127,9 +127,9 @@ struct TemplateVars<'a> {
 }
 
 /// Identidad de filesystem para no borrar un nodo que ya no es el nuestro.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 type FileId = (u64, u64);
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 type FileId = ();
 
 /// Nodo propio creado por esta operación, con su identidad observada.
@@ -211,6 +211,10 @@ fn init_conflicts(dir: &Path, files: &[PlannedFile]) -> Vec<String> {
 /// Valida nombre, identificador y motor, y escribe los archivos.
 fn generate(dir: PathBuf, opts: &NewOptions, in_place: bool) -> Result<CreatedProject, String> {
     let (name, lib_name) = resolve_name(&dir, opts.name.as_deref())?;
+    // MSVC genera el mismo .pdb para mi-app.exe y mi_app.dll. Mantener
+    // el nombre del paquete, del ejecutable y el applicationId originales.
+    #[cfg(windows)]
+    let lib_name = format!("{lib_name}_lib");
     let app_id = match opts.app_id.as_deref() {
         Some(id) => {
             validate_app_id(id)?;
@@ -1222,14 +1226,19 @@ fn validate_parent_path(dir: &Path, relative: &Path) -> Result<(), String> {
 /// Identidad observada del nodo (dev+ino en Unix; sin identidad portable en
 /// otros targets, donde la limpieza es conservadora).
 #[cfg(unix)]
-fn identity(meta: &fs::Metadata) -> Option<FileId> {
+fn identity(_path: &Path, meta: &fs::Metadata) -> Option<FileId> {
     use std::os::unix::fs::MetadataExt;
 
     Some((meta.dev(), meta.ino()))
 }
 
-#[cfg(not(unix))]
-fn identity(_meta: &fs::Metadata) -> Option<FileId> {
+#[cfg(windows)]
+fn identity(path: &Path, _meta: &fs::Metadata) -> Option<FileId> {
+    let info = crate::win::file_info(path)?;
+    Some((info.volume, info.index))
+}
+#[cfg(not(any(unix, windows)))]
+fn identity(_path: &Path, _meta: &fs::Metadata) -> Option<FileId> {
     None
 }
 
@@ -1237,7 +1246,7 @@ fn identity(_meta: &fs::Metadata) -> Option<FileId> {
 fn created_node(path: &Path, meta: &fs::Metadata) -> CreatedNode {
     CreatedNode {
         path: path.to_path_buf(),
-        id: identity(meta),
+        id: identity(path, meta),
     }
 }
 
@@ -1274,7 +1283,7 @@ fn remove_owned_node(dir: &Path, node: &CreatedNode, is_dir: bool) -> bool {
     }
     match fs::symlink_metadata(&node.path) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() || identity(&meta) != Some(expected) {
+            if meta.file_type().is_symlink() || identity(&node.path, &meta) != Some(expected) {
                 return false;
             }
             if is_dir {
@@ -1544,7 +1553,12 @@ mod tests {
         let created =
             create(&options(&dest, Some("mi-app"), None, &engine, &ui)).expect("generar proyecto");
         assert_eq!(created.name, "mi-app");
-        assert_eq!(created.lib_name, "mi_app");
+        let expected_lib = if cfg!(windows) {
+            "mi_app_lib"
+        } else {
+            "mi_app"
+        };
+        assert_eq!(created.lib_name, expected_lib);
         assert_eq!(created.app_id, "com.uidemo.mi_app");
         assert_eq!(
             created.dir.file_name().and_then(|n| n.to_str()),
@@ -1587,7 +1601,10 @@ mod tests {
             "Cargo.toml: {cargo}"
         );
         assert!(cargo.contains("name = \"mi-app\""), "Cargo.toml: {cargo}");
-        assert!(cargo.contains("name = \"mi_app\""), "Cargo.toml: {cargo}");
+        assert!(
+            cargo.contains(&format!("name = \"{expected_lib}\"")),
+            "Cargo.toml: {cargo}"
+        );
         assert!(
             cargo.contains("[package.metadata.nui.icon]"),
             "Cargo.toml: {cargo}"
@@ -1647,7 +1664,7 @@ mod tests {
                 .expect("leer manifest");
         assert_eq!(
             project::parse_manifest_meta_value(&manifest, "android.app.lib_name").as_deref(),
-            Some("mi_app")
+            Some(expected_lib)
         );
         assert_eq!(
             project::parse_manifest_activity_name(&manifest).as_deref(),
@@ -1685,7 +1702,7 @@ mod tests {
             )
         );
         assert_eq!(info.has_code.as_deref(), Some("true"));
-        assert_eq!(info.lib_name.as_deref(), Some("mi_app"));
+        assert_eq!(info.lib_name.as_deref(), Some(expected_lib));
         assert!(info.has_launcher);
         for prohibido in [
             "singleTask",
@@ -2187,8 +2204,11 @@ mod tests {
         let victim = root.join("victim");
         std::fs::write(&own, "propio").expect("owned");
         std::fs::write(&victim, "victima").expect("victim");
-        let id = identity(&std::fs::symlink_metadata(&own).expect("metadata owned"))
-            .expect("identidad unix");
+        let id = identity(
+            &own,
+            &std::fs::symlink_metadata(&own).expect("metadata owned"),
+        )
+        .expect("identidad unix");
         std::fs::remove_file(&own).expect("borrar owned");
         symlink(&victim, &own).expect("reemplazar por symlink");
 
@@ -2226,8 +2246,11 @@ mod tests {
         let foreign = root.join("foreign");
         std::fs::write(&own, "propio").expect("owned");
         std::fs::write(&foreign, "ajeno").expect("foreign");
-        let id = identity(&std::fs::symlink_metadata(&own).expect("metadata owned"))
-            .expect("identidad unix");
+        let id = identity(
+            &own,
+            &std::fs::symlink_metadata(&own).expect("metadata owned"),
+        )
+        .expect("identidad unix");
         std::fs::remove_file(&own).expect("borrar owned");
         std::fs::rename(&foreign, &own).expect("reemplazar owned");
 
@@ -2258,8 +2281,11 @@ mod tests {
         let foreign = root.join("foreign");
         std::fs::write(&own, "propio").expect("owned");
         std::fs::write(&foreign, "ajeno").expect("foreign");
-        let id = identity(&std::fs::symlink_metadata(&own).expect("metadata owned"))
-            .expect("identidad unix");
+        let id = identity(
+            &own,
+            &std::fs::symlink_metadata(&own).expect("metadata owned"),
+        )
+        .expect("identidad unix");
         std::fs::remove_file(&own).expect("borrar owned");
         std::fs::rename(&foreign, &own).expect("reemplazar owned");
 
@@ -2303,7 +2329,7 @@ mod tests {
             err.contains("no se completó") || err.contains("PARCIAL"),
             "mensaje: {err}"
         );
-        if cfg!(unix) {
+        if cfg!(any(unix, windows)) {
             assert!(!dest.join("ok.txt").exists(), "debe limpiar lo propio");
         } else {
             assert!(

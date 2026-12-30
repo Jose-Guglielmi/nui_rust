@@ -221,8 +221,12 @@ pub fn build_plan(env: &Env, opts: &SetupOptions) -> Vec<PlanItem> {
 
     // 3. JDK 17 (requerido por Gradle/AGP para `gradlew`).
     if env.java_home.is_none() {
-        let hint = "export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home \
-                     (en Intel: /usr/local/opt/...)";
+        let hint = if cfg!(windows) {
+            "winget install EclipseAdoptium.Temurin.17.JDK y configurar JAVA_HOME en Windows"
+        } else {
+            "export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home \
+                     (en Intel: /usr/local/opt/...)"
+        };
         if crate::env::is_mac() {
             plan.push(PlanItem {
                 name: "JDK 17".into(),
@@ -346,11 +350,13 @@ pub fn build_plan(env: &Env, opts: &SetupOptions) -> Vec<PlanItem> {
         } else {
             plan.push(PlanItem {
                 name: "cmdline-tools (manual)".into(),
-                description: format!(
+                description: if cfg!(windows) {
+                    "Descargá commandlinetools-win desde https://developer.android.com/studio#command-line-tools-only e instalá sdkmanager.bat bajo %LOCALAPPDATA%\\Android\\Sdk\\cmdline-tools\\latest\\bin".into()
+                } else { format!(
                     "No hay sdkmanager en este sistema. Descarga command-line-tools desde \
                      https://developer.android.com/studio#command-line-tools-only y \
                      descomprime en tu SDK (mac usa la URL: {CMDLINE_TOOLS_URL_MAC})."
-                ),
+                ) },
                 steps: Vec::new(),
                 env_overrides: Vec::new(),
                 cwd: None,
@@ -767,7 +773,13 @@ mod tests {
         let sm = sdk.join("cmdline-tools/latest/bin/sdkmanager");
         touch(&sm);
         // avdmanager vive junto a sdkmanager; sin él el item sería manual.
-        touch(&sdk.join("cmdline-tools/latest/bin/avdmanager"));
+        touch(
+            &sdk.join("cmdline-tools/latest/bin").join(if cfg!(windows) {
+                "avdmanager.bat"
+            } else {
+                "avdmanager"
+            }),
+        );
         touch(&sdk.join("emulator/emulator"));
 
         let env = Env {
@@ -818,7 +830,13 @@ mod tests {
         let sm = sdk.join("cmdline-tools/latest/bin/sdkmanager");
         touch(&sm);
         // avdmanager vive junto a sdkmanager; sin él el item sería manual.
-        touch(&sdk.join("cmdline-tools/latest/bin/avdmanager"));
+        touch(
+            &sdk.join("cmdline-tools/latest/bin").join(if cfg!(windows) {
+                "avdmanager.bat"
+            } else {
+                "avdmanager"
+            }),
+        );
         touch(&sdk.join("emulator/emulator"));
         fs::create_dir_all(sdk.join(SYSTEM_IMAGE_DIR)).expect("crear system image");
 
@@ -853,7 +871,11 @@ mod tests {
             avd_item.steps[0]
                 .argv()
                 .iter()
-                .any(|a| a.ends_with("avdmanager"))
+                .any(|a| a.ends_with(if cfg!(windows) {
+                    "avdmanager.bat"
+                } else {
+                    "avdmanager"
+                }))
         );
         let _ = fs::remove_dir_all(&base);
     }

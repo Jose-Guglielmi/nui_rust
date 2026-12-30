@@ -345,6 +345,18 @@ pub fn relative_path(target: &Path, base: &Path) -> Option<PathBuf> {
 /// carpeta de usuarios, una relativa atravesaría todo el disco sin ganar
 /// portabilidad y se rompería al mover la app sola: queda la absoluta.
 pub fn portable_path(target: &Path, base: &Path) -> PathBuf {
+    let path = link_path(target, base);
+    // Cargo y Gradle admiten / en Windows. No interpretar escapes TOML/Kotlin.
+    #[cfg(windows)]
+    if let Some(text) = path.to_str()
+        && !text.starts_with(r"\\?\")
+    {
+        return PathBuf::from(text.replace('\\', "/"));
+    }
+    path
+}
+
+fn link_path(target: &Path, base: &Path) -> PathBuf {
     let shared = target
         .components()
         .zip(base.components())

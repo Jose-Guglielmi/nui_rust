@@ -1063,7 +1063,8 @@ android {
         assert_eq!(p.abi, "arm64-v8a");
         let so = p.so_path.display().to_string();
         assert!(
-            so.ends_with("android/app/src/main/jniLibs/arm64-v8a/libdemo18.so"),
+            p.so_path
+                .ends_with("android/app/src/main/jniLibs/arm64-v8a/libdemo18.so"),
             "so_path: {so}"
         );
         // launch_component devuelve SOLO la clase de activity resuelta.

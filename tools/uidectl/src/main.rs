@@ -58,6 +58,8 @@ mod setup;
 mod signing;
 mod sync;
 mod watch;
+#[cfg(windows)]
+mod win;
 
 /// Spec implícita cuando `build`/`install`/`logcat` no reciben proyecto: el
 /// directorio de invocación.
@@ -1259,8 +1261,12 @@ fn cmd_setup(env: &env::Env, opts: setup::SetupOptions) -> Result<(), String> {
     let resultados = setup::execute(&plan, &opts)?;
     println!("\n=== Resumen del setup ===");
     let mut fallos = 0usize;
-    for (nombre, instalado) in &resultados {
-        if *instalado {
+    for ((nombre, instalado), item) in resultados.iter().zip(&plan) {
+        if *instalado && item.steps.is_empty() {
+            println!("• {nombre} (manual)");
+        } else if *instalado && opts.dry_run {
+            println!("• {nombre} (simulado)");
+        } else if *instalado {
             println!("✔ {nombre}");
         } else {
             println!("✘ {nombre} (omitido)");
@@ -1441,7 +1447,7 @@ fn cmd_install_android(
 /// separados al programa (sin shell). Si el bundle falla, se avisa y se ejecuta
 /// el binario directo.
 fn cmd_install_mac(spec: &str, release: bool, args: &[String]) -> Result<(), String> {
-    if !env::is_mac() {
+    if !env::is_mac() && !cfg!(windows) {
         return Err(
             "`install -mac` solo está disponible en macOS; en otra plataforma usá \
              `cargo run --manifest-path <crate>/Cargo.toml`."
@@ -1641,7 +1647,7 @@ fn main() {
         project_path::resolve(name).is_ok_and(|root| root.join("Cargo.toml").is_file())
     };
     let context = cli::Context {
-        is_mac: env::is_mac(),
+        desktop_supported: env::is_mac() || cfg!(windows),
         is_project: &is_project,
     };
     let result = cli::interpret(&args, &context).and_then(|request| {
