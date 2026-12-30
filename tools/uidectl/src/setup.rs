@@ -122,7 +122,11 @@ fn sdkmanager_previsto(env: &Env) -> PathBuf {
     if let Some(sm) = &env.sdkmanager {
         return sm.clone();
     }
-    let sdk = env.sdk.clone().or_else(default_sdk_dir).unwrap_or_default();
+    let sdk = env
+        .sdk
+        .clone()
+        .or_else(crate::env::default_sdk_path)
+        .unwrap_or_default();
     let name = if crate::env::is_windows() {
         "sdkmanager.bat"
     } else {
@@ -132,18 +136,6 @@ fn sdkmanager_previsto(env: &Env) -> PathBuf {
         .join("latest")
         .join("bin")
         .join(name)
-}
-
-/// Ruta por defecto del SDK según plataforma (replica la lógica privada de
-/// `env::default_sdk_path`): `~/Library/Android/sdk` (macOS),
-/// `~/Android/Sdk` (Linux/Windows).
-fn default_sdk_dir() -> Option<PathBuf> {
-    let home = crate::env::home()?;
-    if crate::env::is_mac() {
-        Some(home.join("Library").join("Android").join("sdk"))
-    } else {
-        Some(home.join("Android").join("Sdk"))
-    }
 }
 
 /// ¿Está instalado el target Rust de Android? (`rustup target list --installed`).

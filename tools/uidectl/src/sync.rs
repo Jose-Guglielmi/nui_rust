@@ -136,7 +136,7 @@ pub fn run(root: &Path, mode: SyncMode) -> Result<SyncReport, SyncError> {
         return Ok(report);
     }
 
-    let canonical_root = fs::canonicalize(root).map_err(|e| {
+    let canonical_root = crate::paths::canonicalize(root).map_err(|e| {
         SyncError::Validation(format!(
             "no se pudo resolver la raíz del proyecto '{}': {e}",
             root.display()

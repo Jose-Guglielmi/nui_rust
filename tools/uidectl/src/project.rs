@@ -411,7 +411,7 @@ fn resolve_crate_dir(spec: &str) -> Result<PathBuf, String> {
 
 /// Canonicaliza un directorio para que las rutas no dependan del CWD.
 fn canonical_dir(path: &Path) -> Result<PathBuf, String> {
-    std::fs::canonicalize(path)
+    crate::paths::canonicalize(path)
         .map_err(|e| format!("no se pudo resolver la ruta '{}': {e}", path.display()))
 }
 
@@ -1084,7 +1084,7 @@ android {
             .expect("resolver ruta con espacios");
         assert_eq!(
             resolved,
-            std::fs::canonicalize(&tmp).expect("canonicalizar temp")
+            crate::paths::canonicalize(&tmp).expect("canonicalizar temp")
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
@@ -1125,7 +1125,7 @@ android {
         assert_eq!(krate.bins, vec!["external-bin".to_string()]);
         assert_eq!(
             krate.dir,
-            std::fs::canonicalize(&tmp).expect("canonicalizar")
+            crate::paths::canonicalize(&tmp).expect("canonicalizar")
         );
 
         let _ = std::fs::remove_dir_all(&tmp);

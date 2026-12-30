@@ -401,11 +401,11 @@ fn content_hash(contents: &[u8]) -> u64 {
 /// antes del primer build), canonicaliza su padre cuando sea posible y conserva
 /// el nombre final.
 pub(crate) fn normalize_watch_path(path: &Path) -> PathBuf {
-    if let Ok(canonical) = fs::canonicalize(path) {
+    if let Ok(canonical) = crate::paths::canonicalize(path) {
         return canonical;
     }
     if let Some(parent) = path.parent()
-        && let Ok(parent) = fs::canonicalize(parent)
+        && let Ok(parent) = crate::paths::canonicalize(parent)
         && let Some(name) = path.file_name()
     {
         return parent.join(name);

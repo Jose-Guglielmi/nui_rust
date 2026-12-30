@@ -118,7 +118,7 @@ impl Rig {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("src")).unwrap();
         fs::create_dir_all(root.join("assets")).unwrap();
-        let root = fs::canonicalize(root).unwrap();
+        let root = crate::paths::canonicalize(root).unwrap();
         fs::write(root.join("src/ui.rs"), VIEW).unwrap();
         let running = BTreeMap::from([(root.join("src/ui.rs"), VIEW.to_owned())]);
         Self {

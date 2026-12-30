@@ -130,9 +130,9 @@ pub struct Outcome {
 /// Reúne los datos del proyecto. `ps` es imprescindible: sin él no se puede
 /// saber si algo está en uso.
 pub fn facts(root: &Path, metadata: &PackageMetadata) -> Result<Facts, String> {
-    let root = fs::canonicalize(root)
+    let root = crate::paths::canonicalize(root)
         .map_err(|e| format!("no se pudo abrir la carpeta '{}': {e}", root.display()))?;
-    let workspace = fs::canonicalize(&metadata.workspace_root)
+    let workspace = crate::paths::canonicalize(&metadata.workspace_root)
         .unwrap_or_else(|_| metadata.workspace_root.clone());
     let output = Command::new("ps")
         .args(["-A", "-o", "command="])
@@ -447,7 +447,8 @@ impl Plan {
 /// ¿`dir` sigue siendo una ruta real (sin enlaces) dentro de `root`?
 fn inside(dir: Option<&Path>, root: &Path) -> bool {
     dir.is_some_and(|dir| {
-        dir.starts_with(root) && fs::canonicalize(dir).is_ok_and(|canonical| canonical == dir)
+        dir.starts_with(root)
+            && crate::paths::canonicalize(dir).is_ok_and(|canonical| canonical == dir)
     })
 }
 
@@ -595,7 +596,7 @@ fn real_dir(path: &Path) -> Option<PathBuf> {
     if !meta.is_dir() {
         return None;
     }
-    fs::canonicalize(path).ok()
+    crate::paths::canonicalize(path).ok()
 }
 
 /// Toma los bloqueos con los que Cargo marca un perfil en uso.
@@ -789,7 +790,7 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("tienda")).expect("crear proyecto");
-        let base = fs::canonicalize(&base).expect("ruta canónica");
+        let base = crate::paths::canonicalize(&base).expect("ruta canónica");
         let root = base.join("tienda");
         for path in BUILT.iter().chain(KEPT) {
             write(&root.join(path), 5000);

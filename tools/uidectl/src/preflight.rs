@@ -90,7 +90,7 @@ pub fn engine_java(root: &Path) -> Result<(), String> {
 /// Comando que corrige las rutas, con `--project` si hace falta.
 fn relink_hint(root: &Path) -> String {
     let here = std::env::current_dir()
-        .and_then(|cwd| cwd.canonicalize())
+        .and_then(crate::paths::canonicalize)
         .is_ok_and(|cwd| cwd == root);
     let project = if here {
         String::new()
@@ -217,7 +217,12 @@ fn cargo_bin() -> &'static str {
 /// `java` en el `PATH`. En macOS `/usr/bin/java` siempre existe y solo muestra
 /// un aviso si no hay un JDK, así que no cuenta.
 fn java_in_path() -> bool {
-    env::which("java").is_some_and(|path| !(env::is_mac() && path.starts_with("/usr/bin")))
+    env::which(if env::is_windows() {
+        "java.exe"
+    } else {
+        "java"
+    })
+    .is_some_and(|path| !(env::is_mac() && path.starts_with("/usr/bin")))
 }
 
 fn cargo_home() -> Option<PathBuf> {

@@ -162,9 +162,9 @@ pub fn create(opts: &NewOptions) -> Result<CreatedProject, String> {
 /// Genera el proyecto en la carpeta existente `opts.path` sin tocar lo que ya
 /// contiene.
 pub fn init(opts: &NewOptions) -> Result<CreatedProject, String> {
-    let dir = fs::canonicalize(&opts.path)
+    let dir = crate::paths::canonicalize(&opts.path)
         .map_err(|e| format!("no se pudo abrir la carpeta '{}': {e}", opts.path))?;
-    let home = crate::env::home().and_then(|home| fs::canonicalize(home).ok());
+    let home = crate::env::home().and_then(|home| crate::paths::canonicalize(home).ok());
     if dir.parent().is_none() || home.as_deref() == Some(dir.as_path()) {
         return Err(format!(
             "'{}' no es una carpeta de proyecto. Creá una y ejecutá `nui init` adentro, o usá \
@@ -346,7 +346,7 @@ fn resolve_destination(raw: &str) -> Result<PathBuf, String> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let parent = fs::canonicalize(parent).map_err(|e| {
+    let parent = crate::paths::canonicalize(parent).map_err(|e| {
         format!(
             "no se pudo resolver el directorio padre de '{raw}': {e}\n\
              El destino debe estar dentro de una carpeta existente."
@@ -387,7 +387,7 @@ fn resolve_existing_destination(raw: &str, requested: &Path) -> Result<PathBuf, 
             requested.display()
         )),
         Ok(meta) if meta.is_dir() => {
-            let dir = fs::canonicalize(requested)
+            let dir = crate::paths::canonicalize(requested)
                 .map_err(|e| format!("no se pudo resolver el destino '{raw}': {e}"))?;
             ensure_empty_destination(&dir)?;
             Ok(dir)
@@ -626,7 +626,7 @@ pub(crate) fn resolve_dependency(
         Some(raw) => resolve_dependency_dir(flag, raw)?,
         None => {
             let default = project::workspace_root().join(expected);
-            fs::canonicalize(&default).map_err(|e| {
+            crate::paths::canonicalize(&default).map_err(|e| {
                 format!(
                     "no se encontró el crate `{expected}` del checkout en {}: \
                      {e}\nSi moviste la biblioteca, indicá {flag} <ruta>.",
@@ -661,7 +661,7 @@ fn resolve_dependency_dir(flag: &str, raw: &str) -> Result<PathBuf, String> {
         return Err(format!("{flag} no acepta una ruta vacía."));
     }
     let requested = Path::new(raw);
-    let canonical = fs::canonicalize(requested).map_err(|e| {
+    let canonical = crate::paths::canonicalize(requested).map_err(|e| {
         format!(
             "{flag}: no se pudo resolver la ruta '{}': {e}",
             requested.display()
@@ -1502,7 +1502,7 @@ mod tests {
         )
         .expect("escribir Cargo.toml falso");
         std::fs::write(dir.join("src/lib.rs"), "").expect("escribir lib.rs falso");
-        std::fs::canonicalize(&dir).expect("canonicalizar crate falso")
+        crate::paths::canonicalize(&dir).expect("canonicalizar crate falso")
     }
 
     fn fake_libraries(root: &Path) -> (PathBuf, PathBuf) {
@@ -1620,8 +1620,9 @@ mod tests {
                 "Cargo.toml: {cargo}"
             );
             assert_eq!(
-                std::fs::canonicalize(created.dir.join("..").join(name)).expect("ruta relativa"),
-                std::fs::canonicalize(library).expect("biblioteca"),
+                crate::paths::canonicalize(created.dir.join("..").join(name))
+                    .expect("ruta relativa"),
+                crate::paths::canonicalize(library).expect("biblioteca"),
             );
         }
 
@@ -2460,7 +2461,7 @@ mod tests {
         let (engine, ui) = fake_libraries(&root);
         let created =
             create(&options(&root.join("tienda"), None, None, &engine, &ui)).expect("new");
-        let here = std::fs::canonicalize(&root)
+        let here = crate::paths::canonicalize(&root)
             .expect("raíz")
             .display()
             .to_string();

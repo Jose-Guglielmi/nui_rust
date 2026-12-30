@@ -47,6 +47,7 @@ mod metadata;
 mod new_project;
 mod output;
 mod pairing;
+mod paths;
 mod preflight;
 mod project;
 mod project_path;

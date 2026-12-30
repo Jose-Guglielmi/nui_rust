@@ -19,7 +19,7 @@ impl Dir {
         ));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
-        Self(fs::canonicalize(path).unwrap())
+        Self(crate::paths::canonicalize(path).unwrap())
     }
 
     fn write(&self, path: &str, contents: impl AsRef<[u8]>) -> PathBuf {

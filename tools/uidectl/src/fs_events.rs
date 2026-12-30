@@ -259,7 +259,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nui-fsevents-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
-        let dir = std::fs::canonicalize(&dir).unwrap();
+        let dir = crate::paths::canonicalize(&dir).unwrap();
         let excluded = dir.join("fuera");
         std::fs::create_dir_all(&excluded).unwrap();
         // La creación de las carpetas puede llegar como aviso atrasado.
