@@ -91,7 +91,11 @@ pub fn resolve(raw: &str) -> Result<PathBuf, String> {
              un nombre de demo del workspace."
         ));
     }
-    let workspace_candidate = project::workspace_root().join(raw);
+    // Canónica: el error muestra una ruta sin `/../..`.
+    let workspace = project::workspace_root();
+    let workspace_candidate = crate::paths::canonicalize(workspace)
+        .unwrap_or_else(|_| workspace.to_path_buf())
+        .join(raw);
     if workspace_candidate.is_dir() {
         return canonical_dir(&workspace_candidate);
     }

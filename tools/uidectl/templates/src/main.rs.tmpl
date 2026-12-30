@@ -1,5 +1,8 @@
 //! Entrada de escritorio. La interfaz está en `src/ui.rs`.
 
+// En Windows, la versión optimizada abre sin la ventana de consola.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use {{crate_ident}}::ui::demo_config;
 use engine::EngineError;
 

@@ -164,14 +164,13 @@ impl Adb {
     /// Conecta a un dispositivo wireless: `adb connect <ip:port>`.
     pub fn connect(&self, addr: &str) -> Result<(), String> {
         let out = self.cmd(&["connect", addr]);
-        if out.status.success() {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if out.status.success() && connected(&stdout) {
             return Ok(());
         }
-        Err(format!(
-            "adb connect falló ({}): {}",
-            describe_exit(&out.status),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let detail = format!("{} {}", stdout.trim(), stderr.trim());
+        Err(format!("adb no pudo conectar a {addr}: {}", detail.trim()))
     }
 
     /// Instala un APK con `install -r` heredando stdio (progreso visible).
@@ -501,9 +500,32 @@ pub fn is_serial_emulator(serial: &str) -> bool {
     serial.starts_with("emulator-")
 }
 
+/// ¿`adb connect` conectó? Termina con código 0 aunque no pueda: el resultado
+/// solo está en el texto.
+fn connected(stdout: &str) -> bool {
+    stdout
+        .lines()
+        .map(str::trim)
+        .any(|line| line.starts_with("connected to ") || line.starts_with("already connected to "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connect_se_decide_por_el_texto() {
+        assert!(connected("connected to 192.168.1.10:5555\n"));
+        assert!(connected("already connected to 192.168.1.10:5555\r\n"));
+        for failure in [
+            "",
+            "cannot resolve host 'x' and port 5555: Host desconocido. (11001)",
+            "failed to connect to '192.168.1.10:5555': Connection refused",
+            "failed to authenticate to 192.168.1.10:5555",
+        ] {
+            assert!(!connected(failure), "{failure}");
+        }
+    }
 
     #[test]
     fn parse_devices_formato_largo_con_padding() {

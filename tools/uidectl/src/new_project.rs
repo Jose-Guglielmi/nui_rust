@@ -315,7 +315,10 @@ fn generate(dir: PathBuf, opts: &NewOptions, in_place: bool) -> Result<CreatedPr
 /// registro; Cargo agrega los locales y descarta los que la app no usa. Si el
 /// motor no trae un `Cargo.lock` reconocible, la app se genera sin él.
 fn engine_lockfile(engine: &Path) -> Option<String> {
-    let text = fs::read_to_string(engine.parent()?.join("Cargo.lock")).ok()?;
+    // En Windows, Git suele dejar el archivo con CRLF.
+    let text = fs::read_to_string(engine.parent()?.join("Cargo.lock"))
+        .ok()?
+        .replace("\r\n", "\n");
     let mut blocks = text.split("[[package]]\n");
     let header = blocks.next()?;
     if !header.lines().any(|line| line.trim() == "version = 4") {
@@ -346,6 +349,16 @@ fn resolve_destination(raw: &str) -> Result<PathBuf, String> {
         // `.`, `..` o `/`: solo vale un directorio existente y vacío.
         return resolve_existing_destination(raw, requested);
     };
+    if cfg!(windows)
+        && let Some(name) = file_name.to_str()
+        && crate::paths::is_windows_reserved(name)
+    {
+        return Err(format!(
+            "'{name}' es un nombre reservado de Windows y no sirve para una carpeta. \
+             Elegí otro, por ejemplo `nui new app-{}`.",
+            name.to_lowercase()
+        ));
+    }
     let parent = requested
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -492,6 +505,9 @@ fn suggested_name(name: &str) -> String {
 fn validate_package_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("el nombre del paquete está vacío".to_string());
+    }
+    if cfg!(windows) && crate::paths::is_windows_reserved(name) {
+        return Err(format!("'{name}' es un nombre reservado de Windows"));
     }
     let mut chars = name.chars();
     let first = chars.next().ok_or_else(|| "nombre vacío".to_string())?;
@@ -2076,6 +2092,33 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn el_lockfile_del_motor_admite_crlf() {
+        let root = temp_root("lock-crlf");
+        fs::create_dir_all(&root).expect("crear carpeta");
+        let lock = "version = 4\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\n\
+                    source = \"registry+https://example.invalid\"\n";
+        let read = |text: &str| {
+            fs::write(root.join("Cargo.lock"), text).expect("escribir lock");
+            engine_lockfile(&root.join("engine"))
+        };
+        assert_eq!(read(lock).as_deref(), Some(lock));
+        assert_eq!(read(&lock.replace('\n', "\r\n")).as_deref(), Some(lock));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nombres_reservados_de_windows_no_crean_destino() {
+        for name in ["CON", "nul", "com1", "aux"] {
+            let error = resolve_destination(name).expect_err(name);
+            assert!(error.contains("reservado de Windows"), "{error}");
+            assert!(validate_package_name(name).is_err(), "{name}");
+        }
+        assert!(validate_package_name("consola").is_ok());
+        assert_eq!(suggested_name("CON"), "app-con");
     }
 
     #[test]

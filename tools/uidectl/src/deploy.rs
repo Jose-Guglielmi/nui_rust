@@ -205,7 +205,7 @@ fn select_from_io<R: BufRead, W: Write>(
                 return Ok(serial.clone());
             }
             Err(format!(
-                "el serial '{serial}' no aparece en la salida de `adb devices`.\
+                "el serial '{serial}' no aparece en la salida de `adb devices`. \
                  Verificá el serial con `nui devices`."
             ))
         }

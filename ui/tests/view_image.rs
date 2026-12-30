@@ -48,6 +48,11 @@ fn fixture(label: &str) -> PathBuf {
     path
 }
 
+/// Ruta para un literal del IR: las `\\` de Windows van escapadas.
+fn ir_path(src: &str) -> String {
+    src.replace('\\', "\\\\")
+}
+
 fn root(tree: &mut WidgetTree) -> WidgetId {
     tree.create_widget(None, Style::default(), Paint::None)
 }
@@ -97,7 +102,7 @@ fn image_macro_hot_reload_and_missing_source() {
 
     let ir = format!(
         r#"Image {{ key="photo" src="{}" width=48 height=36 fit="cover" placeholder=#112233 radius=4 }}"#,
-        second_src
+        ir_path(&second_src)
     );
     assert!(ui::hot::apply(&mut tree, &ui::hot::last_registered_view_id().unwrap(), &ir).is_ok());
     assert!(tree.contains(image_id), "hot reload debe conservar el nodo");
@@ -123,7 +128,7 @@ fn image_macro_hot_reload_and_missing_source() {
 
     let missing = format!(
         r#"Image {{ key="photo" src="{}.missing" width=48 height=36 fit="cover" }}"#,
-        second_src
+        ir_path(&second_src)
     );
     assert!(
         ui::hot::apply(
@@ -225,7 +230,7 @@ fn image_macro_and_mount_ir_have_texture_parity() {
         let mut ui = UiContext::new(&mut ir_tree, &ir_scope, ir_root).unwrap();
         let ir = ui_view::decode(&format!(
             r#"Image {{ key="image" src="{}" width=16 height=12 fit="fill" }}"#,
-            src
+            ir_path(&src)
         ))
         .unwrap();
         ui::view_runtime::mount_ir(&mut ui, &ir, &ui::view_runtime::Env).unwrap()
